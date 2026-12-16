@@ -118,6 +118,9 @@ const CalendarPage = lazyComponent(() =>
 const CollectionsPage = lazyComponent(() =>
   import("./pages/space/Collections").then((module) => module.CollectionsPage),
 );
+const WorkflowsPage = lazyComponent(() =>
+  import("./pages/workflows/WorkflowsPage").then((module) => module.WorkflowsPage),
+);
 const MailPage = lazyComponent(() =>
   import("./pages/space/Mail").then((module) => module.MailPage),
 );
@@ -549,6 +552,10 @@ function SessionApp() {
                 <Route element={<AppRailLayout apps={workspaceApps} />}>
                   <Route path="/app" element={<ShellPage />} />
                   <Route path="/app/g/:groupId" element={<ShellPage />} />
+                  <Route element={<CallLayout />}>
+                    <Route path="/app/workflows" element={<WorkflowsPage />} />
+                    <Route path="/app/workflows/:workflowId" element={<WorkflowsPage />} />
+                  </Route>
                   <Route path="/app/:botId" element={<ShellPage />} />
                   {mailEnabled ? (
                     <Route element={<CallLayout />}>

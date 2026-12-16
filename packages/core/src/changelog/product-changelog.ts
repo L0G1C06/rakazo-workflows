@@ -58,6 +58,15 @@ export interface ProductChangelogEntry {
  * Keep entries rare and high-signal — see `.agents/skills/product-changelog/SKILL.md`.
  */
 export const PRODUCT_CHANGELOG: readonly ProductChangelogEntry[] = [
+  {
+    id: "2026-12-workflow-management",
+    publishedAt: "2026-12-16T13:48:01Z",
+    title: "Workflow management",
+    summary: "Create and manage workflow definitions from a dedicated page.",
+    actionLabel: "Open workflows",
+    action: { kind: "url", href: "/app/workflows" },
+    platforms: ["web", "desktop"],
+  },
   // Temporarily hidden while we rework the changelog cards.
   // {
   //   id: "2026-12-bot-avatar-styles",

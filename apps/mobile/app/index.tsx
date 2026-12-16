@@ -1,7 +1,7 @@
 import { t } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import type { SpaceBot, SpaceGroup } from "@rakazo/contracts";
-import { enabledWorkspaceApps } from "@rakazo/contracts";
+import { enabledMobileWorkspaceApps } from "@rakazo/contracts";
 import { accountDisplay, chatSnoozed } from "@rakazo/core";
 import type { Href } from "expo-router";
 import { Redirect, useGlobalSearchParams, useIsFocused, usePathname, useRouter } from "expo-router";
@@ -652,7 +652,7 @@ function Home({
     [runCreateAction],
   );
 
-  const workspaceApps = useMemo(() => enabledWorkspaceApps(me?.labs), [me?.labs]);
+  const workspaceApps = useMemo(() => enabledMobileWorkspaceApps(me?.labs), [me?.labs]);
   useInboxHeader({
     nativeHeader,
     ready,

@@ -1089,6 +1089,10 @@ model Space {
   capabilityInstallSpaces     CapabilityInstallSpace[]
   phoneLines                  PhoneLine[]
   phoneCalls                  PhoneCall[]
+  workflows                   Workflow[]
+  workflowVersions            WorkflowVersion[]
+  workflowRuns                WorkflowRun[]
+  workflowNodeRuns            WorkflowNodeRun[]
 
   @@unique([id, organizationId])
   @@index([organizationId, createdAt])
@@ -2129,6 +2133,88 @@ model Routine {
   @@index([spaceId, botId, memberUserId])
   // routines_ends_at_idx (routines with an end) is raw SQL: Prisma cannot express partial indexes.
   @@map("routines")
+}
+
+model Workflow {
+  id                String            @id @default(cuid())
+  spaceId           String
+  space             Space             @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  createdByUserId   String
+  updatedByUserId   String
+  name              String
+  description       String            @default("")
+  status            String            @default("DRAFT")
+  latestVersion     Int               @default(0)
+  draftDefinition   Json              @default("{\"schemaVersion\":1,\"nodes\":[],\"edges\":[]}")
+  draftLayout       Json              @default("{\"nodes\":{}}")
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  versions          WorkflowVersion[]
+  runs              WorkflowRun[]
+
+  @@unique([id, spaceId])
+  @@index([spaceId, updatedAt])
+  @@map("workflows")
+}
+
+model WorkflowVersion {
+  id                String            @id @default(cuid())
+  spaceId           String
+  space             Space             @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  workflowId        String
+  workflow          Workflow          @relation(fields: [workflowId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  version           Int
+  publishedByUserId String
+  definition        Json
+  layout            Json
+  createdAt         DateTime          @default(now())
+  runs              WorkflowRun[]
+
+  @@unique([workflowId, spaceId, version])
+  @@unique([id, spaceId])
+  @@index([spaceId, createdAt])
+  @@map("workflow_versions")
+}
+
+model WorkflowRun {
+  id                String            @id @default(cuid())
+  spaceId           String
+  space             Space             @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  workflowId        String
+  workflow          Workflow          @relation(fields: [workflowId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  workflowVersion   Int
+  version           WorkflowVersion   @relation(fields: [workflowId, spaceId, workflowVersion], references: [workflowId, spaceId, version], onDelete: Restrict)
+  triggeredByUserId String
+  clientNonce       String
+  status            String            @default("QUEUED")
+  input             Json              @default("{}")
+  error             String?
+  createdAt         DateTime          @default(now())
+  startedAt         DateTime?
+  completedAt       DateTime?
+  nodeRuns          WorkflowNodeRun[]
+
+  @@unique([spaceId, workflowId, clientNonce])
+  @@unique([id, spaceId])
+  @@index([spaceId, workflowId, createdAt])
+  @@index([status, createdAt])
+  @@map("workflow_runs")
+}
+
+model WorkflowNodeRun {
+  id            String      @id @default(cuid())
+  spaceId       String
+  space         Space       @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  workflowRunId String
+  workflowRun   WorkflowRun @relation(fields: [workflowRunId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  nodeId        String
+  nodeType      String
+  status        String      @default("PENDING")
+  createdAt     DateTime    @default(now())
+
+  @@unique([workflowRunId, nodeId])
+  @@index([spaceId, workflowRunId, status])
+  @@map("workflow_node_runs")
 }
 
 enum RoutineItemDecision {

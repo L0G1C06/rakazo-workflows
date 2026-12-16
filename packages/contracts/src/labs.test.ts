@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { enabledWorkspaceApps, toggleStoredLab, WORKSPACE_APPS } from "./labs.js";
+import {
+  enabledMobileWorkspaceApps,
+  enabledWorkspaceApps,
+  toggleStoredLab,
+  WORKSPACE_APPS,
+} from "./labs.js";
 
 describe("labs helpers", () => {
   it("toggleStoredLab updates only the named feature while preserving unknown keys", () => {
@@ -22,7 +27,7 @@ describe("labs helpers", () => {
     expect(enabledWorkspaceApps([])).toEqual([]);
     expect(enabledWorkspaceApps(["brief_updates"])).toEqual([]);
     expect(enabledWorkspaceApps(["board"])).toEqual([WORKSPACE_APPS[2]]);
-    expect(enabledWorkspaceApps(["collections", "calendar", "board", "mail"])).toEqual(
+    expect(enabledWorkspaceApps(["collections", "calendar", "board", "mail", "workflows"])).toEqual(
       WORKSPACE_APPS,
     );
     expect(WORKSPACE_APPS.map((app) => app.id)).toEqual([
@@ -30,6 +35,11 @@ describe("labs helpers", () => {
       "calendar",
       "board",
       "collections",
+      "workflows",
     ]);
+  });
+
+  it("keeps web-only apps out of native app menus", () => {
+    expect(enabledMobileWorkspaceApps(["workflows", "mail"])).toEqual([WORKSPACE_APPS[0]]);
   });
 });

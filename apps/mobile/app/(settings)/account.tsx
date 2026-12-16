@@ -2,14 +2,14 @@ import { ph } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import type {
   BillingStatus,
+  MobileWorkspaceAppDescriptor,
+  MobileWorkspaceAppId,
   PlanLimits,
   UsageSummary,
-  WorkspaceAppDescriptor,
-  WorkspaceAppId,
 } from "@rakazo/contracts";
 import {
   CHANGELOG_URL,
-  enabledWorkspaceApps,
+  enabledMobileWorkspaceApps,
   FEEDBACK_ISSUE_URL,
   modelCreditsUsd,
   parseLabs,
@@ -377,8 +377,8 @@ export default function Account() {
       href: "/shared-pages",
       icon: { ios: "doc.on.doc", android: "documents-outline" },
     },
-    ...enabledWorkspaceApps(me?.labs).map((app: WorkspaceAppDescriptor) => {
-      const meta = WORKSPACE_APP_META[app.id as WorkspaceAppId];
+    ...enabledMobileWorkspaceApps(me?.labs).map((app: MobileWorkspaceAppDescriptor) => {
+      const meta = WORKSPACE_APP_META[app.id as MobileWorkspaceAppId];
       return {
         title: meta.label(),
         href: app.mobilePath as Href,

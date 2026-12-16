@@ -29,6 +29,12 @@ const READS: Record<ReadChangeKind, readonly Procedure[]> = {
     ["connections", "list"],
     ["connections", "tools"],
   ],
+  workflows: [
+    ["workflows", "list"],
+    ["workflows", "get"],
+    ["workflows", "listRuns"],
+    ["workflows", "getRun"],
+  ],
   memory: [
     ["memory", "providerConfig"],
     ["memory", "list"],

@@ -20,6 +20,7 @@ import { runsRpc } from "../runs/runs-rpc.js";
 import { skillsRpc } from "../skills/skills-rpc.js";
 import { spacesRpc } from "../spaces/spaces-rpc.js";
 import { threadsRpc } from "../threads/threads-rpc.js";
+import { workflowsRpc } from "../workflows/workflows-rpc.js";
 
 export const appContract = {
   ...accountRpc,
@@ -39,6 +40,7 @@ export const appContract = {
   ...skillsRpc,
   ...integrationsRpc,
   ...runsRpc,
+  ...workflowsRpc,
 };
 
 export type AppContract = typeof appContract;

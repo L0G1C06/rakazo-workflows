@@ -1,0 +1,139 @@
+import { ClientError, validateWorkflowDefinition } from "@rakazo/core";
+import {
+  cancelQueuedWorkflowRun,
+  createWorkflow,
+  createWorkflowRun,
+  getWorkflow,
+  getWorkflowRun,
+  listWorkflowRuns,
+  listWorkflows,
+  publishWorkflow,
+  removeWorkflow,
+  updateWorkflowDraft,
+} from "@rakazo/db";
+import type { RouterContext } from "../routes/context.js";
+
+export function workflowsRoutes(ctx: RouterContext) {
+  const { authed, deps } = ctx;
+  return {
+    workflows: {
+      list: authed.workflows.list.handler(({ context }) =>
+        listWorkflows(deps.prisma, context.actor.spaceId),
+      ),
+      get: authed.workflows.get.handler(async ({ context, input }) => {
+        const result = await getWorkflow(deps.prisma, context.actor.spaceId, input.workflowId);
+        if (!result) throw new ClientError("NOT_FOUND", "Workflow not found.");
+        return result;
+      }),
+      create: authed.workflows.create.handler(({ context, input }) =>
+        createWorkflow(deps.prisma, {
+          spaceId: context.actor.spaceId,
+          userId: context.actor.userId,
+          name: input.name,
+        }),
+      ),
+      update: authed.workflows.update.handler(async ({ context, input }) => {
+        if (input.definition) {
+          const issues = validateWorkflowDefinition(input.definition);
+          if (issues.length > 0)
+            throw new ClientError(
+              "BAD_REQUEST",
+              "Workflow definition is invalid.",
+              "INVALID_WORKFLOW",
+              {
+                details: { issues },
+              },
+            );
+        }
+        const { workflowId, expectedUpdatedAt, ...changes } = input;
+        const result = await updateWorkflowDraft(deps.prisma, {
+          spaceId: context.actor.spaceId,
+          userId: context.actor.userId,
+          id: workflowId,
+          expectedUpdatedAt: new Date(expectedUpdatedAt),
+          ...changes,
+        });
+        if (result === null) throw new ClientError("NOT_FOUND", "Workflow not found.");
+        if (result === "conflict")
+          throw new ClientError("CONFLICT", "Workflow changed. Reload and try again.");
+        return result;
+      }),
+      validate: authed.workflows.validate.handler(async ({ context, input }) => {
+        const result = await getWorkflow(deps.prisma, context.actor.spaceId, input.workflowId);
+        if (!result) throw new ClientError("NOT_FOUND", "Workflow not found.");
+        const issues = validateWorkflowDefinition(result.workflow.definition, true);
+        return {
+          valid: issues.length === 0,
+          issues,
+        };
+      }),
+      publish: authed.workflows.publish.handler(async ({ context, input }) => {
+        const current = await getWorkflow(deps.prisma, context.actor.spaceId, input.workflowId);
+        if (!current) throw new ClientError("NOT_FOUND", "Workflow not found.");
+        const issues = validateWorkflowDefinition(current.workflow.definition, true);
+        if (issues.length > 0)
+          throw new ClientError(
+            "BAD_REQUEST",
+            "Workflow cannot be published.",
+            "INVALID_WORKFLOW",
+            {
+              details: { issues },
+            },
+          );
+        const result = await publishWorkflow(deps.prisma, {
+          spaceId: context.actor.spaceId,
+          userId: context.actor.userId,
+          id: input.workflowId,
+          expectedUpdatedAt: new Date(input.expectedUpdatedAt),
+        });
+        if (!result) throw new ClientError("NOT_FOUND", "Workflow not found.");
+        if (result === "conflict")
+          throw new ClientError("CONFLICT", "Workflow changed. Reload and try again.");
+        return result;
+      }),
+      remove: authed.workflows.remove.handler(async ({ context, input }) => {
+        const result = await removeWorkflow(deps.prisma, context.actor.spaceId, input.workflowId);
+        if (result === "missing") throw new ClientError("NOT_FOUND", "Workflow not found.");
+        if (result === "has-runs")
+          throw new ClientError("CONFLICT", "A workflow with execution history cannot be deleted.");
+        return { ok: true as const };
+      }),
+      startRun: authed.workflows.startRun.handler(async ({ context, input }) => {
+        const { workflowId, ...runInput } = input;
+        const run = await createWorkflowRun(deps.prisma, {
+          spaceId: context.actor.spaceId,
+          userId: context.actor.userId,
+          workflowId,
+          ...runInput,
+        });
+        if (!run) throw new ClientError("CONFLICT", "Publish this workflow before starting it.");
+        return run;
+      }),
+      getRun: authed.workflows.getRun.handler(async ({ context, input }) => {
+        const run = await getWorkflowRun(deps.prisma, context.actor.spaceId, input.runId);
+        if (!run) throw new ClientError("NOT_FOUND", "Workflow execution not found.");
+        return run;
+      }),
+      listRuns: authed.workflows.listRuns.handler(async ({ context, input }) => {
+        const workflow = await getWorkflow(deps.prisma, context.actor.spaceId, input.workflowId);
+        if (!workflow) throw new ClientError("NOT_FOUND", "Workflow not found.");
+        return listWorkflowRuns(deps.prisma, context.actor.spaceId, input.workflowId, input.limit);
+      }),
+      cancelRun: authed.workflows.cancelRun.handler(async ({ context, input }) => {
+        const result = await cancelQueuedWorkflowRun(
+          deps.prisma,
+          context.actor.spaceId,
+          input.runId,
+        );
+        if (result === "missing")
+          throw new ClientError("NOT_FOUND", "Workflow execution not found.");
+        if (result === "not-queued")
+          throw new ClientError(
+            "CONFLICT",
+            "Only a queued execution can be cancelled in this phase.",
+          );
+        return { ok: true as const };
+      }),
+    },
+  };
+}

@@ -12,5 +12,7 @@ export function workspaceAppLabel(id: WorkspaceAppId): string {
       return t`Tasks`;
     case "collections":
       return t`CRM`;
+    case "workflows":
+      return t`Workflows`;
   }
 }
