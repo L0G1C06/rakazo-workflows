@@ -1,52 +1,132 @@
+import { WORKFLOW_NODE_TYPES, WorkflowDefinitionSchema } from "@rakazo/contracts";
 import { describe, expect, it } from "vitest";
 import {
   validateWorkflowDefinition,
   workflowDefinitionNodesInOrder,
 } from "./definition-validation.js";
 
-const definition = {
-  schemaVersion: 1 as const,
+const definition = WorkflowDefinitionSchema.parse({
+  schemaVersion: 1,
   nodes: [
     { id: "trigger", type: "trigger.manual", config: {} },
-    { id: "first", type: "logic.future", config: {} },
-    { id: "second", type: "logic.future", config: {} },
+    { id: "branch", type: "logic.if_else", config: { expression: "ready" } },
+    { id: "finish", type: "human.review", config: { instructions: "Review" } },
   ],
   edges: [
-    { id: "a", source: "trigger", target: "first" },
-    { id: "b", source: "first", target: "second" },
+    {
+      id: "start-branch",
+      source: "trigger",
+      sourcePort: "out",
+      target: "branch",
+      targetPort: "in",
+    },
+    {
+      id: "branch-finish",
+      source: "branch",
+      sourcePort: "true",
+      target: "finish",
+      targetPort: "in",
+    },
   ],
-};
+});
 
 describe("validateWorkflowDefinition", () => {
-  it("accepts structurally valid drafts with node types planned for later phases", () => {
-    expect(validateWorkflowDefinition(definition)).toEqual([]);
+  it("accepts typed nodes from every library category in a saved draft", () => {
+    const allTypes = WorkflowDefinitionSchema.parse({
+      schemaVersion: 1,
+      nodes: WORKFLOW_NODE_TYPES.map((type, index) => ({ id: `node-${index}`, type, config: {} })),
+      edges: [],
+    });
+
+    expect(validateWorkflowDefinition(allTypes)).toEqual([]);
+    expect(validateWorkflowDefinition(allTypes, true)).toContain(
+      "Workflow contains nodes without execution support",
+    );
   });
 
-  it("rejects cyclic graphs and references to missing nodes", () => {
+  it("keeps publication available for the existing Manual Trigger workflow", () => {
+    expect(
+      validateWorkflowDefinition(
+        {
+          schemaVersion: 1,
+          nodes: [{ id: "manual", type: "trigger.manual", config: {} }],
+          edges: [],
+        },
+        true,
+      ),
+    ).toEqual([]);
+  });
+
+  it("rejects malformed node configuration and unknown configuration keys", () => {
+    expect(
+      validateWorkflowDefinition({
+        schemaVersion: 1,
+        nodes: [
+          { id: "trigger", type: "trigger.manual", config: {} },
+          { id: "request", type: "executor.http_request", config: { timeoutSeconds: 0 } },
+        ],
+        edges: [],
+      }),
+    ).not.toEqual([]);
+    expect(
+      validateWorkflowDefinition({
+        schemaVersion: 1,
+        nodes: [{ id: "trigger", type: "trigger.manual", config: { shell: "unsafe" } }],
+        edges: [],
+      }),
+    ).not.toEqual([]);
+  });
+
+  it("reports incomplete settings and requires a trigger before publication", () => {
+    const issues = validateWorkflowDefinition(
+      {
+        schemaVersion: 1,
+        nodes: [
+          { id: "webhook", type: "trigger.webhook", config: {} },
+          { id: "condition", type: "logic.if_else", config: {} },
+        ],
+        edges: [],
+      },
+      true,
+    );
+
+    expect(issues).toContain("Webhook Trigger needs a path beginning with /");
+    expect(issues).toContain("If / Else needs an expression");
+  });
+
+  it("rejects cyclic graphs, missing nodes and invalid ports", () => {
     expect(
       validateWorkflowDefinition({
         ...definition,
         edges: [
           ...definition.edges,
-          { id: "c", source: "second", target: "first" },
-          { id: "missing", source: "trigger", target: "absent" },
+          { id: "cycle", source: "finish", sourcePort: "out", target: "branch", targetPort: "in" },
+          {
+            id: "missing",
+            source: "trigger",
+            sourcePort: "out",
+            target: "absent",
+            targetPort: "in",
+          },
+          {
+            id: "bad-port",
+            source: "trigger",
+            sourcePort: "false",
+            target: "finish",
+            targetPort: "in",
+          },
         ],
       }),
     ).toEqual(
       expect.arrayContaining([
-        "Edge missing has an unknown target node",
+        "A connection references a target node that does not exist",
+        "A connection uses an output that does not exist on its source node",
         "Workflow contains a cycle",
       ]),
-    );
-  });
-
-  it("limits publication to node handlers implemented in this phase", () => {
-    expect(validateWorkflowDefinition(definition, true)).toContain(
-      "Unsupported node type: logic.future",
     );
   });
 });
 
 it("returns a topological order for persisted node runs", () => {
-  expect(workflowDefinitionNodesInOrder(definition)).toEqual(["trigger", "first", "second"]);
+  expect(workflowDefinitionNodesInOrder(definition)).toEqual(["trigger", "branch", "finish"]);
 });

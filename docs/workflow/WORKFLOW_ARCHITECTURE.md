@@ -10,19 +10,19 @@ O repositório é Apache-2.0 (`LICENSE`), usa pnpm/Turborepo e está organizado 
 
 ## Como o Rakazo está organizado
 
-| Área | Local | Papel observado |
-| --- | --- | --- |
-| Aplicação web | `apps/web` | React 19, Vite 8, React Router 7, TanStack Query, cliente oRPC, Lingui e Tailwind 4. |
-| Desktop | `apps/desktop` | Electron hospeda a experiência web e adiciona capacidades nativas. |
-| Mobile | `apps/mobile` | Expo/React Native, com navegação e interações nativas. |
-| API | `apps/api` | Hono + oRPC; autenticação Better Auth, rotas e validação no servidor. |
-| Worker | `apps/worker` | Processo de execução e recuperação de jobs, runs, rotinas e operações de computador. |
-| Runtime e integrações | `packages/adapters` e `packages/adapter-kit` | Adaptadores de agentes, modelos, conectores, armazenamento, notificações, jobs e sandboxes. |
-| Contratos | `packages/contracts` | Schemas Zod, contratos oRPC e tipos compartilhados entre servidor e clientes. |
-| Domínio compartilhado | `packages/core` | Erros de domínio e lógica sem dependência de plataforma. |
-| Persistência | `packages/db` | Prisma/PostgreSQL, migrações, RLS, repositórios e operações transacionais. |
-| Interface compartilhada | `packages/ui-web`, `packages/ui-tokens`, `packages/chat-ui` | Componentes web, tokens e componentes compartilhados de chat. |
-| Verificação | `packages/testkit`, `scripts/checks`, Vitest | Testes offline, testes de integração, verificações de convenções e harnesses. |
+| Área                    | Local                                                       | Papel observado                                                                             |
+| ----------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Aplicação web           | `apps/web`                                                  | React 19, Vite 8, React Router 7, TanStack Query, cliente oRPC, Lingui e Tailwind 4.        |
+| Desktop                 | `apps/desktop`                                              | Electron hospeda a experiência web e adiciona capacidades nativas.                          |
+| Mobile                  | `apps/mobile`                                               | Expo/React Native, com navegação e interações nativas.                                      |
+| API                     | `apps/api`                                                  | Hono + oRPC; autenticação Better Auth, rotas e validação no servidor.                       |
+| Worker                  | `apps/worker`                                               | Processo de execução e recuperação de jobs, runs, rotinas e operações de computador.        |
+| Runtime e integrações   | `packages/adapters` e `packages/adapter-kit`                | Adaptadores de agentes, modelos, conectores, armazenamento, notificações, jobs e sandboxes. |
+| Contratos               | `packages/contracts`                                        | Schemas Zod, contratos oRPC e tipos compartilhados entre servidor e clientes.               |
+| Domínio compartilhado   | `packages/core`                                             | Erros de domínio e lógica sem dependência de plataforma.                                    |
+| Persistência            | `packages/db`                                               | Prisma/PostgreSQL, migrações, RLS, repositórios e operações transacionais.                  |
+| Interface compartilhada | `packages/ui-web`, `packages/ui-tokens`, `packages/chat-ui` | Componentes web, tokens e componentes compartilhados de chat.                               |
+| Verificação             | `packages/testkit`, `scripts/checks`, Vitest                | Testes offline, testes de integração, verificações de convenções e harnesses.               |
 
 O app `apps/exact` é uma aplicação Rust alpha; não é necessário para integrar o Studio web. `apps/www` é o site de marketing e não deve receber o produto autenticado.
 
@@ -49,11 +49,11 @@ Bots têm `parentBotId` e podem formar hierarquias, mas não há tipo `Chief`, n
 
 Separar a definição semântica do layout do canvas. Nodes, edges, versões publicadas e execuções são dados de domínio; posições, viewport e estado visual são layout. O formato do editor não é a definição executável.
 
-Estrutura implementada na Fase 1:
+Estrutura implementada nas Fases 1 e 2:
 
 ```text
 packages/contracts/src/workflows/
-  workflow.ts               schemas da definição, layout, versões e execuções
+  workflow.ts               schemas tipados para 19 nodes, portas, definição, layout e execuções
   workflows-rpc.ts          contratos oRPC
 
 packages/core/src/workflows/
@@ -65,11 +65,17 @@ packages/db/src/workflows/
   workflows.ts              operações transacionais com escopo de Space
 
 apps/api/src/workflows/
-  workflows.ts              procedimentos autenticados e tradução de erros
+  workflows.ts              procedimentos autenticados, validação e tradução de erros
+  workflow-agent-references.ts valida bots visíveis pelo ator no Space
 
 apps/web/src/pages/workflows/
-  WorkflowsPage.tsx         listagem, detalhes e CRUD por RPC do Space
+  WorkflowsPage.tsx         listagem e CRUD por RPC do Space
   WorkflowsPage.test.tsx    teste de fluxo do CRUD e falha de leitura
+  WorkflowStudioPage.tsx    carregamento/salvamento do Studio e ações da toolbar
+  WorkflowEditorCanvas.tsx  canvas, node library, inspector e execuções recentes
+  workflow-node-registry.tsx registro visual, categorias, ícones, defaults e campos dos nodes
+  workflow-editor-model.ts  conversão persistida entre definição/layout e React Flow
+  workflow-editor-model.test.ts cobertura de conversão e detecção de ciclos
 ```
 
 Estrutura recomendada para as fases futuras:
@@ -149,26 +155,43 @@ O vínculo entre WorkflowRun e Run deve permitir correlacionar logs e resultado 
 
 ## Studio e compatibilidade do canvas
 
-`apps/web` usa React 19.3.1, Vite 8.3.7 e React Router 7.18.7; `@xyflow/react` e `reactflow` não aparecem no lockfile nem como dependências atuais. A documentação oficial do React Flow chama o pacote atual de `@xyflow/react`; a linha 13 requer React 18 ou superior, compatível com React 19 do Rakazo. A migração da linha 13 também menciona Zustand 5 para projetos que usam Zustand. Não há dependência direta de Zustand declarada no workspace.
+O registro de nodes da interface é exaustivo sobre `WorkflowNodeType`: Triggers, AI Agents,
+Executors, Logic e Human Interaction. Cada entrada define rótulo, ícone, configuração inicial e
+campos do Inspector; o schema discriminado correspondente vive em `packages/contracts`, sem
+duplicar contratos no browser. Os botões da biblioteca aceitam clique ou arraste para o canvas.
+Componentes de node React Flow mostram a identidade do tipo, categoria e portas dinâmicas para
+If/Else, Switch, Parallel, Approval e Review. A validação do browser previne conexões para portas
+inexistentes, conexões duplicadas e ciclos; o Core repete as regras antes de publicar.
 
-Conclusão: a compatibilidade de stack é favorável e não exige troca de React/Vite, mas a biblioteca ainda não está instalada ou testada neste repo. Na Fase 2, adicionar uma versão exata compatível ao `apps/web`, validar peers e build, importar estilos dentro da página lazy do Studio e manter o layout serializado em contrato próprio. O canvas não é fonte de verdade nem contém lógica de execução.
+Os campos do Inspector alteram apenas o JSON tipado do node e são persistidos junto com a definição
+existente. Salvar um draft permite configurações ainda incompletas; validar verifica campos
+obrigatórios e conexões. Bot nodes usam a listagem RPC real dos bots que o ator pode acessar no
+Space, e a API revalida as referências ao salvar, validar e publicar. A publicação continua restrita
+ao Manual Trigger até haver handlers no engine. `Rakazo Chief` é uma configuração que aponta para um
+bot existente: o modelo atual não representa um Chief exclusivo, e nenhuma execução de agente ocorre
+nesta fase. Os tipos de executor também são apenas definições; não executam shell, Docker, HTTP ou
+testes ainda.
+
+`apps/web` usa React 19.3.1, Vite 8.3.7 e React Router 7.18.7. O Studio usa `@xyflow/react` 13.1.0, instalado como dependência exata do pacote web. O manifesto declara peers de React/React DOM 18 ou superior; a migração oficial requer Zustand 5 e lista como motivação melhorar suporte a Vite 8. O pacote carrega sua própria dependência Zustand 5, sem alterar a versão ou declarar Zustand diretamente no Rakazo.
+
+Conclusão validada: a integração compila e o build web passa sem trocar React/Vite. Os estilos são importados pelo módulo lazy do Studio; a ordem global declara a camada `xyflow` entre `base` e `components`, conforme o guia de migração Tailwind. Definição semântica e layout continuam separados; o canvas não é fonte de verdade nem contém lógica de execução.
 
 Referências oficiais consultadas em 2026-12-16: [migração para React Flow 13](https://reactflow.dev/learn/troubleshooting/migrate-to-v13), [quick start](https://reactflow.dev/learn) e [ReactFlowProvider](https://reactflow.dev/api-reference/react-flow-provider).
 
 ## Riscos técnicos e controles
 
-| Risco | Evidência ou impacto | Controle proposto |
-| --- | --- | --- |
-| Comandos arbitrários no processo principal | A API também hospeda autenticação, credenciais e dados de vários Spaces. | Somente `SandboxProvider`; nenhum shell local. Revisar limites de CPU, memória, duração, filesystem e rede antes de liberar node executor. |
-| Sandbox existente não isola bots entre si | `docs/computer-runtime.md` diz que Team bots compartilham usuário do SO, workspace e shell; organização de diretório não é fronteira de segurança. | Não tratar Computer de equipe como isolação para jobs não confiáveis. Avaliar sandbox efêmero dedicado e política de rede antes do node Shell. |
-| Vazamento de secrets em definição ou logs | Definição, outputs e erro podem chegar ao canvas e ao histórico. | Referências de secret somente; redaction antes de persistir/publicar; outputs com limites e classificação; permissões mínimas. |
-| Reexecução de efeitos externos | Entrega é pelo menos uma vez e processo pode morrer depois do efeito e antes do commit. | Chaves idempotentes por node/attempt, ledger de efeitos e recuperação conservadora de estado incerto. |
-| Mistura de contexto humano e workflow de bot | Bot pode usar thread compartilhada ou privada e ter contexto/memória persistentes. | Definir ownership e thread dedicada antes do Agent Node; propagar actor e Space; reutilizar autorização atual. |
-| RLS não aplicado por engano | O banco aplica isolamento tenant através de transação/contexto. | Toda query de usuário em `runAsTenant`; operações sistêmicas explícitas e auditáveis; testes Postgres de acesso cruzado. |
-| Promessa de Chief exclusivo não suportada | Não existe entidade/tipo/invariante de Chief por Space. | Não mostrar nem aceitar Chief como garantido até uma mudança de domínio própria. |
-| Duplicar triggers de Routine | Rotinas já possuem cron, webhook e eventos GitHub para disparar agente. | Mapear cada evento existente; compartilhar primitives compatíveis e definir ownership, sem dois triggers ativos para o mesmo contrato. |
-| Editor acoplado à persistência visual | Formato de nodes do canvas muda e inclui estado transitório. | Contrato de DAG semântico versionado; layout separado; publicação congela uma versão validada. |
-| Mudanças de schema em deploy | Releases rodam junto da versão anterior. | Migração aditiva, compatibilidade no rollout, drops somente em migration `-- deferred`. |
+| Risco                                        | Evidência ou impacto                                                                                                                               | Controle proposto                                                                                                                              |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Comandos arbitrários no processo principal   | A API também hospeda autenticação, credenciais e dados de vários Spaces.                                                                           | Somente `SandboxProvider`; nenhum shell local. Revisar limites de CPU, memória, duração, filesystem e rede antes de liberar node executor.     |
+| Sandbox existente não isola bots entre si    | `docs/computer-runtime.md` diz que Team bots compartilham usuário do SO, workspace e shell; organização de diretório não é fronteira de segurança. | Não tratar Computer de equipe como isolação para jobs não confiáveis. Avaliar sandbox efêmero dedicado e política de rede antes do node Shell. |
+| Vazamento de secrets em definição ou logs    | Definição, outputs e erro podem chegar ao canvas e ao histórico.                                                                                   | Referências de secret somente; redaction antes de persistir/publicar; outputs com limites e classificação; permissões mínimas.                 |
+| Reexecução de efeitos externos               | Entrega é pelo menos uma vez e processo pode morrer depois do efeito e antes do commit.                                                            | Chaves idempotentes por node/attempt, ledger de efeitos e recuperação conservadora de estado incerto.                                          |
+| Mistura de contexto humano e workflow de bot | Bot pode usar thread compartilhada ou privada e ter contexto/memória persistentes.                                                                 | Definir ownership e thread dedicada antes do Agent Node; propagar actor e Space; reutilizar autorização atual.                                 |
+| RLS não aplicado por engano                  | O banco aplica isolamento tenant através de transação/contexto.                                                                                    | Toda query de usuário em `runAsTenant`; operações sistêmicas explícitas e auditáveis; testes Postgres de acesso cruzado.                       |
+| Promessa de Chief exclusivo não suportada    | Não existe entidade/tipo/invariante de Chief por Space.                                                                                            | Não mostrar nem aceitar Chief como garantido até uma mudança de domínio própria.                                                               |
+| Duplicar triggers de Routine                 | Rotinas já possuem cron, webhook e eventos GitHub para disparar agente.                                                                            | Mapear cada evento existente; compartilhar primitives compatíveis e definir ownership, sem dois triggers ativos para o mesmo contrato.         |
+| Editor acoplado à persistência visual        | Formato de nodes do canvas muda e inclui estado transitório.                                                                                       | Contrato de DAG semântico versionado; layout separado; publicação congela uma versão validada.                                                 |
+| Mudanças de schema em deploy                 | Releases rodam junto da versão anterior.                                                                                                           | Migração aditiva, compatibilidade no rollout, drops somente em migration `-- deferred`.                                                        |
 
 ## Componentes e arquivos de referência
 

@@ -27,7 +27,7 @@ Não foram criadas APIs, tabelas, UI ou execução nesta fase.
 Implementado nesta entrega:
 
 1. Schemas compartilhados para definição DAG (`schemaVersion: 1`), layout separado, snapshots publicados, inputs de disparo e estados de workflow/run/node. O contrato limita definições a 200 nodes e 500 edges.
-2. Validação compartilhada de formato, IDs repetidos, edges inválidas e ciclos. Publicação permite somente `trigger.manual`, o único tipo de node atualmente implementado.
+2. Validação compartilhada de formato, IDs repetidos, edges inválidas e ciclos. A definição aceita os tipos registrados no Workflow Studio; publicação verifica configurações completas e autorização das referências a bots.
 3. Persistência aditiva de workflow, versões publicadas imutáveis, runs e estado inicial de nodes; RLS segue o isolamento existente por Space.
 4. Procedimentos oRPC autenticados para criar, listar, obter, editar draft com controle de concorrência, validar, publicar, remover sem histórico e iniciar/listar/consultar/cancelar runs.
 5. O disparo guarda autor, inputs, versão imutável e nodes em `PENDING`. Uma chave idempotente (`clientNonce`) evita criar runs duplicados.
@@ -35,23 +35,25 @@ Implementado nesta entrega:
 7. Inputs são JSON comum persistido por Space; esta fase não oferece armazenamento de credenciais. Não incluir valores secretos nesses inputs.
 8. A página de gerenciamento web/desktop está registrada em `/app/workflows`, habilitada pela opção Workflows em Labs e usa os procedimentos RPC autenticados para listar, criar, consultar, editar e remover drafts. A interface inclui estados de carregamento, vazio e erro; mobile não mostra um atalho para uma página sem destino nativo.
 
-Ficam para as fases seguintes: canvas e editor visual; execução DAG e agendamento imediato com backup durável; outputs, logs e tentativas; integração com bots; tipos de nodes além do trigger manual; duplicação de workflows. A primeira migração adiciona tabelas e políticas sem alterar tabelas existentes.
+Ficam para as fases seguintes: execução DAG e agendamento imediato com backup durável; outputs, logs e tentativas; integração executável com bots; duplicação de workflows. A primeira migração adiciona tabelas e políticas sem alterar tabelas existentes.
 
 **Primeira entrega funcional concluída:** um membro autenticado, no escopo de seu Space, cria e edita um Workflow draft, valida a definição, publica uma versão imutável, inicia uma execução persistida ligada à versão e consulta/cancela enquanto enfileirada pela API. O run permanece `QUEUED` até o motor da Fase 3; isso representa estado persistido, não execução simulada.
 
 Validação da fundação: checks de `contracts`, `core`, `db` e `api`; testes do Core e Contracts; integração PostgreSQL focada na migração, RLS entre Spaces, publicação, idempotência e cancelamento. Validação da interface: checks de frontend/contratos, testes da página e build web, descritos em “Validação do repositório”.
 
-### Fase 2 — Workflow Studio
+### Fase 2 — Workflow Studio (concluída)
 
-1. Integrar `@xyflow/react` depois de fixar e verificar versão/peer dependencies no workspace.
-2. Renderizar nodes/edges a partir de uma definição persistida; salvar layout separado do conteúdo semântico.
-3. Implementar biblioteca inicial de tipos disponíveis, inspector contextual e toolbar conforme permissões e estado.
-4. Implementar seleção, conexão, remoção, duplicação, zoom, pan, minimapa e feedback de validação; não executar a lógica no browser.
-5. Salvar e carregar pelo contrato da Fase 1, com tratamento explícito de conflito entre draft e versão publicada.
-6. Adicionar acompanhamento da execução a partir de consultas únicas e sinais pós-commit, sem polling de cliente.
-7. Garantir comportamento responsivo e estados de carregamento/erro; mobile fornece visão e ações relevantes sem canvas de desktop.
+1. `@xyflow/react` 13.1.0 foi fixado no web. O projeto usa React 19/Vite 8, compatíveis com React Flow 13 e seu uso de Zustand 5; estilos são carregados junto da rota lazy do Studio.
+2. Canvas, conexões e viewport são editados sobre a definição persistida; positions e viewport são salvos no campo `layout`, sem guardar estado transitório do canvas.
+3. O registro tipado da biblioteca oferece 19 tipos em cinco categorias: Triggers, AI Agents, Executors, Logic e Human Interaction. A biblioteca permite busca, filtro por categoria, clique e arraste para o canvas.
+4. Cada tipo tem configuração Zod estrita, valores iniciais e campos próprios no Inspector. Referências a agentes/bots usam a lista real de bots acessível no Space e são revalidadas no servidor ao salvar, validar e publicar.
+5. Nodes são posicionados, selecionados, duplicados e removidos; conexões usam portas específicas para ramificações, são verificadas no editor contra portas/tipos/ciclos e revalidadas pelo servidor. O Manual Trigger mantém seu comportamento anterior.
+6. Definição tipada e layout seguem separados no contrato existente. Save e reload preservam tipo, configuração, conexões, posições e viewport, sem migração de banco.
+7. Toolbar salva com `expectedUpdatedAt` e consulta validação da API. Todos os tipos podem ser salvos como draft, mas a publicação continua restrita ao Manual Trigger até que o engine registre handlers reais. Em conflito, as alterações locais continuam visíveis até a pessoa escolher recarregar a versão remota.
+8. A área Executions lista os estados e versões que a API já persistiu, por consulta sob demanda e sinais do Space. Não oferece iniciar execução enquanto o motor da Fase 3 não executa nodes.
+9. O canvas fica no web/desktop. O mobile mantém a degradação segura da Fase 1 e não mostra navegação para uma tela que não existe nativamente.
 
-Critério de saída: usuário edita e reabre dados persistidos e o servidor continua sendo a fonte de verdade.
+Critério de saída atendido: todas as categorias podem ser usadas para montar um workflow; configuração específica, conexões e layout salvos são reabertos da API, o servidor continua sendo a fonte de verdade e a UI não simula execução.
 
 ### Fase 3 — Workflow Engine
 
@@ -129,9 +131,10 @@ Critério de saída: importação e triggers não contornam validação, permiss
 - A rota da interface é `/app/workflows`; ative Workflows em **Settings → Labs** para adicioná-la ao app rail no web/desktop. O app não é listado nos atalhos do mobile porque ainda não possui uma tela nativa.
 - A lista e os detalhes usam `useSpaceQueries()` e o RPC do Space selecionado; atualizações do servidor para workflows também invalidam essas consultas pelo sinal `workflows`.
 - O script `pnpm dev` escolhe um banco isolado para uma branch com migrações exclusivas e aplica as migrações pendentes antes de iniciar a aplicação.
-- Passaram os checks TypeScript de `contracts`, `core`, `i18n`, `api`, `web` e mobile; passaram os testes da página Workflows (2), Labs (3) e changelog (5); o build web passou.
-- `pnpm checks` passou com 380 verificações. Os testes da rota e app rail também passaram (14 testes); `biome check` direcionado aos arquivos alterados passou.
-- Passou `biome check` direcionado aos arquivos desta entrega. `pnpm lint` completo reportou diagnósticos em arquivos existentes fora desta implementação; não foram aplicadas correções gerais ao repositório.
+- A validação da biblioteca cobre a criação, persistência e reabertura dos 19 tipos, categorias e campos específicos, referências a bots acessíveis, conexões e configurações. Os comandos finais desta entrega estão registrados após a implementação.
+- O build web passou após a extração do canvas para módulo próprio. `pnpm checks` passou com 380 verificações e `biome check` direcionado aos arquivos alterados passou.
+- O editor cobriu salvar definição/layout, validar e publicar pela API; a execução mostra apenas runs persistidos e não simula iniciar uma execução.
+- `pnpm lint` completo reportou diagnósticos em arquivos existentes fora desta implementação; `biome check` nos arquivos alterados passou e não foram aplicadas correções gerais ao repositório.
 - `pnpm --filter @rakazo/db exec prisma migrate status` não alcançou o PostgreSQL configurado em `127.0.0.1:5433` (P1001). A integração Postgres anterior aplicou `20270208000000_workflows` num banco temporário; a aplicação ao banco local não foi confirmada e nenhum banco foi alterado nesta verificação.
 
 ### Comandos do projeto

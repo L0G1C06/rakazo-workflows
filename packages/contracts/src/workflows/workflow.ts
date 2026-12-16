@@ -5,14 +5,265 @@ const WORKFLOW_DEFINITION_SCHEMA_VERSION = 1;
 const WORKFLOW_NODE_LIMIT = 200;
 const WORKFLOW_EDGE_LIMIT = 500;
 
-const WorkflowNodeSchema = z.object({
+export const WORKFLOW_NODE_TYPES = [
+  "trigger.manual",
+  "trigger.webhook",
+  "trigger.schedule",
+  "trigger.git_event",
+  "agent.rakazo",
+  "agent.rakazo_chief",
+  "agent.specialized_bot",
+  "executor.http_request",
+  "executor.shell_command",
+  "executor.docker_build",
+  "executor.test_runner",
+  "logic.if_else",
+  "logic.switch",
+  "logic.parallel",
+  "logic.merge",
+  "logic.wait",
+  "human.approval",
+  "human.user_input",
+  "human.review",
+] as const;
+
+export const WorkflowNodeTypeSchema = z.enum(WORKFLOW_NODE_TYPES);
+export type WorkflowNodeType = z.infer<typeof WorkflowNodeTypeSchema>;
+
+const ManualTriggerConfigSchema = z.object({}).strict();
+const WebhookTriggerConfigSchema = z
+  .object({
+    method: z.enum(["GET", "POST", "PUT", "PATCH"]).default("POST"),
+    path: z.string().max(200).default(""),
+  })
+  .strict();
+const ScheduleTriggerConfigSchema = z
+  .object({ cron: z.string().max(120).default(""), timezone: z.string().max(100).default("UTC") })
+  .strict();
+const GitEventTriggerConfigSchema = z
+  .object({
+    event: z.enum(["push", "pull_request", "issue", "release"]).default("push"),
+    branch: z.string().max(200).default(""),
+  })
+  .strict();
+const RakazoAgentConfigSchema = z.object({ agentId: Id.optional() }).strict();
+const RakazoChiefConfigSchema = z.object({ agentId: Id.optional() }).strict();
+const SpecializedBotConfigSchema = z.object({ botId: Id.optional() }).strict();
+const HttpRequestConfigSchema = z
+  .object({
+    method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).default("GET"),
+    url: z.string().max(2048).default(""),
+    timeoutSeconds: z.number().int().min(1).max(300).default(30),
+  })
+  .strict();
+const ShellCommandConfigSchema = z
+  .object({
+    command: z.string().max(32_000).default(""),
+    workingDirectory: z.string().max(500).default("."),
+  })
+  .strict();
+const DockerBuildConfigSchema = z
+  .object({
+    contextPath: z.string().max(500).default("."),
+    dockerfile: z.string().max(500).default("Dockerfile"),
+    image: z.string().max(300).default(""),
+  })
+  .strict();
+const TestRunnerConfigSchema = z
+  .object({
+    command: z.string().max(32_000).default("pnpm test"),
+    workingDirectory: z.string().max(500).default("."),
+  })
+  .strict();
+const IfElseConfigSchema = z.object({ expression: z.string().max(4000).default("") }).strict();
+const SwitchConfigSchema = z
+  .object({
+    expression: z.string().max(4000).default(""),
+    caseValues: z.string().max(4000).default(""),
+  })
+  .strict();
+const ParallelConfigSchema = z
+  .object({ branches: z.number().int().min(2).max(8).default(2) })
+  .strict();
+const MergeConfigSchema = z
+  .object({ mode: z.enum(["wait_all", "first_complete"]).default("wait_all") })
+  .strict();
+const WaitConfigSchema = z
+  .object({ durationSeconds: z.number().int().min(1).max(86_400).default(60) })
+  .strict();
+const ApprovalConfigSchema = z
+  .object({
+    message: z.string().max(2000).default(""),
+    requiredApprovals: z.number().int().min(1).max(20).default(1),
+  })
+  .strict();
+const UserInputConfigSchema = z
+  .object({
+    prompt: z.string().max(2000).default(""),
+    variableName: z.string().max(100).default("input"),
+    required: z.boolean().default(true),
+  })
+  .strict();
+const ReviewConfigSchema = z.object({ instructions: z.string().max(4000).default("") }).strict();
+
+const WorkflowNodeConfigSchemas = {
+  "trigger.manual": ManualTriggerConfigSchema,
+  "trigger.webhook": WebhookTriggerConfigSchema,
+  "trigger.schedule": ScheduleTriggerConfigSchema,
+  "trigger.git_event": GitEventTriggerConfigSchema,
+  "agent.rakazo": RakazoAgentConfigSchema,
+  "agent.rakazo_chief": RakazoChiefConfigSchema,
+  "agent.specialized_bot": SpecializedBotConfigSchema,
+  "executor.http_request": HttpRequestConfigSchema,
+  "executor.shell_command": ShellCommandConfigSchema,
+  "executor.docker_build": DockerBuildConfigSchema,
+  "executor.test_runner": TestRunnerConfigSchema,
+  "logic.if_else": IfElseConfigSchema,
+  "logic.switch": SwitchConfigSchema,
+  "logic.parallel": ParallelConfigSchema,
+  "logic.merge": MergeConfigSchema,
+  "logic.wait": WaitConfigSchema,
+  "human.approval": ApprovalConfigSchema,
+  "human.user_input": UserInputConfigSchema,
+  "human.review": ReviewConfigSchema,
+} as const;
+
+export type WorkflowNodeConfigMap = {
+  [K in WorkflowNodeType]: z.infer<(typeof WorkflowNodeConfigSchemas)[K]>;
+};
+
+const WorkflowNodeBaseSchema = z.object({
   id: Id,
-  type: z
-    .string()
-    .regex(/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9_-]*)+$/)
-    .max(100),
-  config: z.record(z.string(), z.json()),
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().max(2000).optional(),
 });
+
+export const WorkflowNodeSchema = z.discriminatedUnion("type", [
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("trigger.manual"),
+    config: ManualTriggerConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("trigger.webhook"),
+    config: WebhookTriggerConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("trigger.schedule"),
+    config: ScheduleTriggerConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("trigger.git_event"),
+    config: GitEventTriggerConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("agent.rakazo"),
+    config: RakazoAgentConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("agent.rakazo_chief"),
+    config: RakazoChiefConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("agent.specialized_bot"),
+    config: SpecializedBotConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("executor.http_request"),
+    config: HttpRequestConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("executor.shell_command"),
+    config: ShellCommandConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("executor.docker_build"),
+    config: DockerBuildConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("executor.test_runner"),
+    config: TestRunnerConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({ type: z.literal("logic.if_else"), config: IfElseConfigSchema }),
+  WorkflowNodeBaseSchema.extend({ type: z.literal("logic.switch"), config: SwitchConfigSchema }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("logic.parallel"),
+    config: ParallelConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({ type: z.literal("logic.merge"), config: MergeConfigSchema }),
+  WorkflowNodeBaseSchema.extend({ type: z.literal("logic.wait"), config: WaitConfigSchema }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("human.approval"),
+    config: ApprovalConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("human.user_input"),
+    config: UserInputConfigSchema,
+  }),
+  WorkflowNodeBaseSchema.extend({ type: z.literal("human.review"), config: ReviewConfigSchema }),
+]);
+export type WorkflowNode = z.infer<typeof WorkflowNodeSchema>;
+
+type WorkflowNodePort = { id: string; label: string };
+
+const DEFAULT_INPUT_PORT = [{ id: "in", label: "Input" }] as const;
+const DEFAULT_OUTPUT_PORT = [{ id: "out", label: "Output" }] as const;
+const NO_INPUT_PORTS = [] as const;
+
+export function workflowNodePorts(node: WorkflowNode): {
+  inputs: readonly WorkflowNodePort[];
+  outputs: readonly WorkflowNodePort[];
+} {
+  const inputs = node.type.startsWith("trigger.") ? NO_INPUT_PORTS : DEFAULT_INPUT_PORT;
+  switch (node.type) {
+    case "logic.if_else":
+      return {
+        inputs,
+        outputs: [
+          { id: "true", label: "True" },
+          { id: "false", label: "False" },
+        ],
+      };
+    case "logic.switch": {
+      const cases = node.config.caseValues
+        .split("\n")
+        .map((value) => value.trim())
+        .filter(Boolean);
+      return {
+        inputs,
+        outputs: [
+          ...cases.map((label, index) => ({ id: `case-${index + 1}`, label })),
+          { id: "default", label: "Default" },
+        ],
+      };
+    }
+    case "logic.parallel":
+      return {
+        inputs,
+        outputs: Array.from({ length: node.config.branches }, (_, index) => ({
+          id: `branch-${index + 1}`,
+          label: `Branch ${index + 1}`,
+        })),
+      };
+    case "human.approval":
+      return {
+        inputs,
+        outputs: [
+          { id: "approved", label: "Approved" },
+          { id: "rejected", label: "Rejected" },
+        ],
+      };
+    case "human.review":
+      return {
+        inputs,
+        outputs: [
+          { id: "approved", label: "Approved" },
+          { id: "changes", label: "Changes requested" },
+        ],
+      };
+    default:
+      return { inputs, outputs: DEFAULT_OUTPUT_PORT };
+  }
+}
 
 const WorkflowEdgeSchema = z.object({
   id: Id,
@@ -83,7 +334,7 @@ export type WorkflowVersion = z.infer<typeof WorkflowVersionSchema>;
 
 const WorkflowNodeRunSchema = z.object({
   nodeId: Id,
-  nodeType: WorkflowNodeSchema.shape.type,
+  nodeType: WorkflowNodeTypeSchema,
   status: WorkflowNodeRunStatusSchema,
 });
 export const WorkflowRunSchema = z.object({

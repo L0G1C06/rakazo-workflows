@@ -1,44 +1,63 @@
-import type { WorkflowDefinition, WorkflowEdge } from "@rakazo/contracts";
-import { WorkflowDefinitionSchema } from "@rakazo/contracts";
+import type { WorkflowDefinition, WorkflowEdge, WorkflowNode } from "@rakazo/contracts";
+import { WorkflowDefinitionSchema, workflowNodePorts } from "@rakazo/contracts";
+import { Cron } from "croner";
 
-const WORKFLOW_NODE_TYPES = ["trigger.manual"] as const;
+const TRIGGER_TYPES = new Set([
+  "trigger.manual",
+  "trigger.webhook",
+  "trigger.schedule",
+  "trigger.git_event",
+]);
+const PUBLISHABLE_NODE_TYPES = new Set(["trigger.manual"]);
 
-export function validateWorkflowDefinition(value: unknown, publish = false): string[] {
+export function validateWorkflowDefinition(value: unknown, requireComplete = false): string[] {
   const parsed = WorkflowDefinitionSchema.safeParse(value);
   if (!parsed.success) return parsed.error.issues.map((issue) => issue.message);
   const definition = parsed.data;
   const issues: string[] = [];
-  const nodes = new Map<string, WorkflowDefinition["nodes"][number]>();
-  const edges = new Set<string>();
+  const nodes = new Map<string, WorkflowNode>();
+  const edgeIds = new Set<string>();
   const outgoing = new Map<string, string[]>();
   const indegree = new Map<string, number>();
 
   for (const node of definition.nodes) {
-    if (nodes.has(node.id)) issues.push(`Duplicate node id: ${node.id}`);
+    if (nodes.has(node.id)) issues.push("Workflow has duplicate node IDs");
     nodes.set(node.id, node);
     indegree.set(node.id, 0);
-    if (publish && !WORKFLOW_NODE_TYPES.includes(node.type as (typeof WORKFLOW_NODE_TYPES)[number]))
-      issues.push(`Unsupported node type: ${node.type}`);
-    if (publish && node.type === "trigger.manual" && Object.keys(node.config).length > 0)
-      issues.push("Manual Trigger does not accept configuration");
+    if (requireComplete) validateNodeConfiguration(node, issues);
   }
 
   for (const edge of definition.edges) {
-    if (edges.has(edge.id)) issues.push(`Duplicate edge id: ${edge.id}`);
-    edges.add(edge.id);
-    if (!nodes.has(edge.source)) issues.push(`Edge ${edge.id} has an unknown source node`);
-    if (!nodes.has(edge.target)) issues.push(`Edge ${edge.id} has an unknown target node`);
-    if (edge.source === edge.target) issues.push(`Edge ${edge.id} connects a node to itself`);
-    if (nodes.has(edge.source) && nodes.has(edge.target) && edge.source !== edge.target) {
-      outgoing.set(edge.source, [...(outgoing.get(edge.source) ?? []), edge.target]);
-      indegree.set(edge.target, (indegree.get(edge.target) ?? 0) + 1);
+    if (edgeIds.has(edge.id)) issues.push("Workflow has duplicate connection IDs");
+    edgeIds.add(edge.id);
+    const source = nodes.get(edge.source);
+    const target = nodes.get(edge.target);
+    if (!source) issues.push("A connection references a source node that does not exist");
+    if (!target) issues.push("A connection references a target node that does not exist");
+    if (edge.source === edge.target) issues.push("A node cannot connect to itself");
+
+    if (source && target && source.id !== target.id) {
+      const sourcePorts = workflowNodePorts(source).outputs;
+      const targetPorts = workflowNodePorts(target).inputs;
+      const sourcePort =
+        edge.sourcePort ?? (sourcePorts.length === 1 ? sourcePorts[0]?.id : undefined);
+      const targetPort =
+        edge.targetPort ?? (targetPorts.length === 1 ? targetPorts[0]?.id : undefined);
+      if (!sourcePort || !sourcePorts.some((port) => port.id === sourcePort))
+        issues.push("A connection uses an output that does not exist on its source node");
+      if (!targetPort || !targetPorts.some((port) => port.id === targetPort))
+        issues.push("A connection uses an input that does not exist on its target node");
+      outgoing.set(source.id, [...(outgoing.get(source.id) ?? []), target.id]);
+      indegree.set(target.id, (indegree.get(target.id) ?? 0) + 1);
     }
   }
 
-  if (publish && definition.nodes.length === 0)
+  if (requireComplete && definition.nodes.length === 0)
     issues.push("Add at least one node before publishing");
-  if (publish && !definition.nodes.some((node) => node.type === "trigger.manual"))
-    issues.push("Add a Manual Trigger before publishing");
+  if (requireComplete && !definition.nodes.some((node) => TRIGGER_TYPES.has(node.type)))
+    issues.push("Add a trigger before publishing");
+  if (requireComplete && definition.nodes.some((node) => !PUBLISHABLE_NODE_TYPES.has(node.type)))
+    issues.push("Workflow contains nodes without execution support");
 
   const ready = [...indegree].filter(([, count]) => count === 0).map(([id]) => id);
   let visited = 0;
@@ -53,6 +72,88 @@ export function validateWorkflowDefinition(value: unknown, publish = false): str
   }
   if (visited !== nodes.size) issues.push("Workflow contains a cycle");
   return [...new Set(issues)];
+}
+
+function validateNodeConfiguration(node: WorkflowNode, issues: string[]) {
+  switch (node.type) {
+    case "trigger.manual":
+    case "trigger.git_event":
+    case "logic.parallel":
+    case "logic.merge":
+    case "logic.wait":
+      return;
+    case "trigger.webhook":
+      if (!/^\/[A-Za-z0-9/_-]+$/.test(node.config.path))
+        issues.push("Webhook Trigger needs a path beginning with /");
+      return;
+    case "trigger.schedule": {
+      if (!node.config.cron.trim()) {
+        issues.push("Schedule Trigger needs a cron expression");
+        return;
+      }
+      try {
+        if (node.config.cron.trim().split(/\s+/).length !== 5)
+          throw new Error("Cron expressions must contain five fields");
+        new Intl.DateTimeFormat("en-US", { timeZone: node.config.timezone });
+        new Cron(node.config.cron, { paused: true, utcOffset: 0 });
+      } catch {
+        issues.push("Schedule Trigger needs a valid five-field cron expression and time zone");
+      }
+      return;
+    }
+    case "agent.rakazo":
+      if (!node.config.agentId) issues.push("Rakazo Agent needs an agent");
+      return;
+    case "agent.rakazo_chief":
+      if (!node.config.agentId) issues.push("Rakazo Chief needs a bot");
+      return;
+    case "agent.specialized_bot":
+      if (!node.config.botId) issues.push("Specialized Bot needs a bot");
+      return;
+    case "executor.http_request": {
+      try {
+        const url = new URL(node.config.url);
+        if (url.protocol !== "http:" && url.protocol !== "https:")
+          throw new Error("Unsupported URL scheme");
+      } catch {
+        issues.push("HTTP Request needs a valid HTTP or HTTPS URL");
+      }
+      return;
+    }
+    case "executor.shell_command":
+      if (!node.config.command.trim()) issues.push("Shell Command needs a command");
+      return;
+    case "executor.docker_build":
+      if (!node.config.contextPath.trim() || !node.config.dockerfile.trim())
+        issues.push("Docker Build needs a context path and Dockerfile");
+      return;
+    case "executor.test_runner":
+      if (!node.config.command.trim()) issues.push("Test Runner needs a command");
+      return;
+    case "logic.if_else":
+      if (!node.config.expression.trim()) issues.push("If / Else needs an expression");
+      return;
+    case "logic.switch": {
+      if (!node.config.expression.trim()) issues.push("Switch needs an expression");
+      const cases = node.config.caseValues
+        .split("\n")
+        .map((value) => value.trim())
+        .filter(Boolean);
+      if (!cases.length) issues.push("Switch needs at least one case value");
+      if (new Set(cases).size !== cases.length) issues.push("Switch case values must be unique");
+      return;
+    }
+    case "human.approval":
+      if (!node.config.message.trim()) issues.push("Approval needs a message");
+      return;
+    case "human.user_input":
+      if (!node.config.prompt.trim()) issues.push("User Input needs a prompt");
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(node.config.variableName))
+        issues.push("User Input needs a valid variable name");
+      return;
+    case "human.review":
+      if (!node.config.instructions.trim()) issues.push("Review needs instructions");
+  }
 }
 
 export function workflowDefinitionNodesInOrder(definition: WorkflowDefinition): string[] {

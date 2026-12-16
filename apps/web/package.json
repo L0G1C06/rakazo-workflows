@@ -41,6 +41,7 @@
     "@ui-sdk/core": "0.1.0-beta.24",
     "@ui-sdk/react": "0.1.0-beta.24",
     "@vitejs/plugin-react": "6.2.1",
+    "@xyflow/react": "13.1.0",
     "better-auth": "1.7.30",
     "lucide-react": "1.70.0",
     "react": "19.3.1",

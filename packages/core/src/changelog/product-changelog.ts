@@ -59,6 +59,15 @@ export interface ProductChangelogEntry {
  */
 export const PRODUCT_CHANGELOG: readonly ProductChangelogEntry[] = [
   {
+    id: "2026-12-workflow-studio",
+    publishedAt: "2026-12-16T14:06:07Z",
+    title: "Workflow Studio",
+    summary: "Design, connect, validate, and publish workflows from a visual canvas.",
+    actionLabel: "Open workflows",
+    action: { kind: "url", href: "/app/workflows" },
+    platforms: ["web", "desktop"],
+  },
+  {
     id: "2026-12-workflow-management",
     publishedAt: "2026-12-16T13:48:01Z",
     title: "Workflow management",

@@ -12,9 +12,10 @@ import {
   updateWorkflowDraft,
 } from "@rakazo/db";
 import type { RouterContext } from "../routes/context.js";
+import { workflowAgentReferenceIssues } from "./workflow-agent-references.js";
 
 export function workflowsRoutes(ctx: RouterContext) {
-  const { authed, deps } = ctx;
+  const { authed, deps, repos } = ctx;
   return {
     workflows: {
       list: authed.workflows.list.handler(({ context }) =>
@@ -34,7 +35,13 @@ export function workflowsRoutes(ctx: RouterContext) {
       ),
       update: authed.workflows.update.handler(async ({ context, input }) => {
         if (input.definition) {
-          const issues = validateWorkflowDefinition(input.definition);
+          const issues = [
+            ...validateWorkflowDefinition(input.definition),
+            ...(await workflowAgentReferenceIssues(
+              input.definition,
+              async () => new Set((await repos.listBots(context.actor)).map((bot) => bot.id)),
+            )),
+          ];
           if (issues.length > 0)
             throw new ClientError(
               "BAD_REQUEST",
@@ -61,7 +68,13 @@ export function workflowsRoutes(ctx: RouterContext) {
       validate: authed.workflows.validate.handler(async ({ context, input }) => {
         const result = await getWorkflow(deps.prisma, context.actor.spaceId, input.workflowId);
         if (!result) throw new ClientError("NOT_FOUND", "Workflow not found.");
-        const issues = validateWorkflowDefinition(result.workflow.definition, true);
+        const issues = [
+          ...validateWorkflowDefinition(result.workflow.definition, true),
+          ...(await workflowAgentReferenceIssues(
+            result.workflow.definition,
+            async () => new Set((await repos.listBots(context.actor)).map((bot) => bot.id)),
+          )),
+        ];
         return {
           valid: issues.length === 0,
           issues,
@@ -70,7 +83,13 @@ export function workflowsRoutes(ctx: RouterContext) {
       publish: authed.workflows.publish.handler(async ({ context, input }) => {
         const current = await getWorkflow(deps.prisma, context.actor.spaceId, input.workflowId);
         if (!current) throw new ClientError("NOT_FOUND", "Workflow not found.");
-        const issues = validateWorkflowDefinition(current.workflow.definition, true);
+        const issues = [
+          ...validateWorkflowDefinition(current.workflow.definition, true),
+          ...(await workflowAgentReferenceIssues(
+            current.workflow.definition,
+            async () => new Set((await repos.listBots(context.actor)).map((bot) => bot.id)),
+          )),
+        ];
         if (issues.length > 0)
           throw new ClientError(
             "BAD_REQUEST",

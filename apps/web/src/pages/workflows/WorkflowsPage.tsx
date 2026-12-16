@@ -1,5 +1,4 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { Workflow } from "@rakazo/contracts";
 import {
   Button,
   Dialog,
@@ -14,31 +13,24 @@ import {
   Field,
   FieldGroup,
   FieldLabel,
-  FormActions,
   Input,
   SectionHeading,
   Spinner,
   toast,
 } from "@rakazo/ui-web";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Plus, Workflow as WorkflowIcon } from "lucide-react";
+import { Plus, Workflow as WorkflowIcon } from "lucide-react";
 import type { FormEvent } from "react";
 import { useId, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
-import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { useNavigate } from "react-router-dom";
 import { Notice } from "../../components/Notice";
-import {
-  SettingsCard,
-  SettingsGroup,
-  SettingsListRow,
-} from "../../components/settings/SettingsRows";
+import { SettingsGroup, SettingsListRow } from "../../components/settings/SettingsRows";
 import { formatRelativeTime } from "../../lib/locale/relative-time";
 import { useSave, useSpaceQueries } from "../../lib/query/query";
 import { errorText } from "../../lib/query/user-error";
 
 export function WorkflowsPage() {
-  const { workflowId } = useParams<{ workflowId?: string }>();
-  return workflowId ? <WorkflowDetail workflowId={workflowId} /> : <WorkflowList />;
+  return <WorkflowList />;
 }
 
 function WorkflowList() {
@@ -192,222 +184,6 @@ function WorkflowList() {
           </form>
         </DialogContent>
       </Dialog>
-    </main>
-  );
-}
-
-function WorkflowDetail({ workflowId }: { workflowId: string }) {
-  const { t } = useLingui();
-  const navigate = useNavigate();
-  const queries = useSpaceQueries();
-  const detailOptions = queries.workflows.get.queryOptions({ input: { workflowId } });
-  const detail = useQuery({ ...detailOptions, refetchOnMount: "always" });
-  const workflow = detail.data?.workflow;
-  const [editing, setEditing] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const nameId = useId();
-  const descriptionId = useId();
-
-  const update = useSave({
-    save: (input: { workflow: Workflow; name: string; description: string }, rpc) =>
-      rpc.workflows.update({
-        workflowId: input.workflow.id,
-        expectedUpdatedAt: input.workflow.updatedAt,
-        name: input.name,
-        description: input.description,
-      }),
-    stale: [detailOptions.queryKey, queries.workflows.list.queryKey()],
-    failed: t`Could not save workflow.`,
-    onSaved: () => {
-      toast.success(t`Saved`);
-      setEditing(false);
-    },
-  });
-
-  const remove = useSave({
-    save: (id: string, rpc) => rpc.workflows.remove({ workflowId: id }),
-    stale: [queries.workflows.list.queryKey()],
-    failed: t`Could not delete workflow.`,
-    onSaved: () => {
-      setDeleteOpen(false);
-      toast.success(t`Deleted`);
-      navigate("/app/workflows", { replace: true });
-    },
-  });
-
-  function beginEditing() {
-    if (!workflow) return;
-    setName(workflow.name);
-    setDescription(workflow.description);
-    setEditing(true);
-    update.reset();
-  }
-
-  function submitUpdate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!workflow || update.pending) return;
-    const trimmedName = name.trim();
-    if (!trimmedName) return;
-    update.run({ workflow, name: trimmedName, description: description.trim() });
-  }
-
-  if (detail.isPending) {
-    return (
-      <div
-        className="flex h-full items-center gap-2 px-6 text-body text-muted-foreground"
-        role="status"
-      >
-        <Spinner aria-label={t`Loading workflow`} />
-        <Trans>Loading workflow</Trans>
-      </div>
-    );
-  }
-
-  if (!workflow) {
-    return (
-      <main className="space-y-4 p-6">
-        <Button variant="ghost" onClick={() => navigate("/app/workflows")}>
-          <ArrowLeft data-icon="inline-start" />
-          <Trans>Workflows</Trans>
-        </Button>
-        <Notice tone="error">{errorText(detail.error, t`Could not load workflow.`)}</Notice>
-      </main>
-    );
-  }
-
-  return (
-    <main className="h-full overflow-y-auto bg-background px-6 py-5">
-      <div className="max-w-3xl space-y-6">
-        <header className="flex items-start gap-3">
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={t`Back to workflows`}
-            className="-ms-2 mt-0.5 shrink-0 text-muted-foreground"
-            onClick={() => navigate("/app/workflows")}
-          >
-            <ArrowLeft className="rtl:rotate-180" />
-          </Button>
-          <div className="min-w-0 flex-1">
-            <SectionHeading variant="heading" className="break-words">
-              {workflow.name}
-            </SectionHeading>
-            <p className="mt-1 text-body-sm text-muted-foreground">
-              {workflow.status === "PUBLISHED" ? (
-                <Trans>Published version {workflow.latestVersion}</Trans>
-              ) : (
-                <Trans>Draft</Trans>
-              )}
-            </p>
-          </div>
-          {!editing ? (
-            <Button variant="secondary" onClick={beginEditing}>
-              <Trans>Edit</Trans>
-            </Button>
-          ) : null}
-        </header>
-
-        {detail.isRefetchError ? (
-          <Notice tone="error">{errorText(detail.error, t`Could not refresh workflow.`)}</Notice>
-        ) : null}
-
-        {editing ? (
-          <form onSubmit={submitUpdate}>
-            <FieldGroup>
-              <Field>
-                <FieldLabel htmlFor={nameId}>
-                  <Trans>Name</Trans>
-                </FieldLabel>
-                <Input
-                  id={nameId}
-                  value={name}
-                  maxLength={120}
-                  required
-                  disabled={update.pending}
-                  onChange={(event) => setName(event.target.value)}
-                />
-              </Field>
-              <Field>
-                <FieldLabel htmlFor={descriptionId}>
-                  <Trans>Description</Trans>
-                </FieldLabel>
-                <Input
-                  id={descriptionId}
-                  value={description}
-                  maxLength={2000}
-                  disabled={update.pending}
-                  onChange={(event) => setDescription(event.target.value)}
-                />
-              </Field>
-              <FormActions
-                destructive={
-                  <Button
-                    type="button"
-                    variant="destructive-secondary"
-                    disabled={remove.pending || update.pending}
-                    onClick={() => setDeleteOpen(true)}
-                  >
-                    <Trans>Delete workflow</Trans>
-                  </Button>
-                }
-              >
-                <Button type="button" variant="ghost" onClick={() => setEditing(false)}>
-                  <Trans>Cancel</Trans>
-                </Button>
-                <Button type="submit" disabled={update.pending || !name.trim()}>
-                  <Trans>Save</Trans>
-                </Button>
-              </FormActions>
-            </FieldGroup>
-          </form>
-        ) : (
-          <>
-            <SettingsCard>
-              <SectionHeading variant="label" className="mb-2">
-                <Trans>Description</Trans>
-              </SectionHeading>
-              <p className="whitespace-pre-wrap break-words text-body">
-                {workflow.description || (
-                  <span className="text-muted-foreground">
-                    <Trans>No description</Trans>
-                  </span>
-                )}
-              </p>
-              <div className="mt-4 flex flex-wrap gap-x-4 gap-y-1 text-body-sm text-muted-foreground">
-                <span>
-                  <Trans>{workflow.definition.nodes.length} nodes</Trans>
-                </span>
-                <span>
-                  <Trans>Updated {formatRelativeTime(workflow.updatedAt)}</Trans>
-                </span>
-              </div>
-            </SettingsCard>
-            <FormActions
-              destructive={
-                <Button
-                  variant="destructive-secondary"
-                  disabled={remove.pending || update.pending}
-                  onClick={() => setDeleteOpen(true)}
-                >
-                  <Trans>Delete workflow</Trans>
-                </Button>
-              }
-            />
-          </>
-        )}
-      </div>
-
-      <ConfirmDialog
-        open={deleteOpen}
-        onCancel={() => setDeleteOpen(false)}
-        title={t`Delete ${workflow.name}?`}
-        description={t`This workflow and its saved definition will be removed.`}
-        confirmLabel={t`Delete`}
-        busy={remove.pending}
-        onConfirm={() => remove.run(workflow.id)}
-      />
     </main>
   );
 }
