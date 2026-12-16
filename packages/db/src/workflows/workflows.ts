@@ -1,17 +1,22 @@
+import type { JobPublisher } from "@rakazo/adapter-kit";
 import type {
   Workflow,
   WorkflowDefinition,
   WorkflowLayout,
   WorkflowRun,
+  WorkflowRunDetails,
   WorkflowVersion,
 } from "@rakazo/contracts";
 import {
   WorkflowDefinitionSchema,
   WorkflowLayoutSchema,
+  WorkflowNodeExecutionSchema,
+  WorkflowRunDetailsSchema,
   WorkflowRunSchema,
   WorkflowSchema,
   WorkflowVersionSchema,
 } from "@rakazo/contracts";
+import { readJsonColumn } from "../database/json-column.js";
 import type { Prisma, PrismaClient } from "../generated/prisma/client.js";
 
 function workflowDto(row: {
@@ -61,8 +66,11 @@ function runDto(row: {
   workflowId: string;
   workflowVersion: number;
   status: string;
+  triggerSource: string;
   input: unknown;
+  output: unknown;
   error: string | null;
+  durationMs: number | null;
   createdAt: Date;
   startedAt: Date | null;
   completedAt: Date | null;
@@ -73,12 +81,59 @@ function runDto(row: {
     workflowId: row.workflowId,
     workflowVersion: row.workflowVersion,
     status: row.status,
+    triggerSource: row.triggerSource,
     input: row.input,
+    output: row.output,
     error: row.error,
+    durationMs: row.durationMs,
     nodes: row.nodeRuns.map(({ nodeId, nodeType, status }) => ({ nodeId, nodeType, status })),
     createdAt: row.createdAt.toISOString(),
     startedAt: row.startedAt?.toISOString() ?? null,
     completedAt: row.completedAt?.toISOString() ?? null,
+  });
+}
+
+function runDetailsDto(row: {
+  id: string;
+  workflowId: string;
+  workflowVersion: number;
+  status: string;
+  triggerSource: string;
+  input: unknown;
+  output: unknown;
+  error: string | null;
+  durationMs: number | null;
+  createdAt: Date;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  nodeRuns: {
+    id: string;
+    nodeId: string;
+    nodeType: string;
+    status: string;
+    input: unknown;
+    output: unknown;
+    error: string | null;
+    startedAt: Date | null;
+    completedAt: Date | null;
+    durationMs: number | null;
+    history: unknown;
+  }[];
+  events: {
+    sequence: number;
+    type: string;
+    nodeId: string | null;
+    data: unknown;
+    createdAt: Date;
+  }[];
+}): WorkflowRunDetails {
+  return WorkflowRunDetailsSchema.parse({
+    ...runDto(row),
+    nodes: row.nodeRuns.map((node) => nodeExecutionDto(node)),
+    events: row.events.map((event) => ({
+      ...event,
+      createdAt: event.createdAt.toISOString(),
+    })),
   });
 }
 
@@ -99,6 +154,13 @@ const runInclude = {
     select: { nodeId: true, nodeType: true, status: true },
     orderBy: { createdAt: "asc" as const },
   },
+} as const;
+
+const runDetailsInclude = {
+  nodeRuns: {
+    orderBy: { createdAt: "asc" as const },
+  },
+  events: { orderBy: { sequence: "asc" as const } },
 } as const;
 
 export async function listWorkflows(prisma: PrismaClient, spaceId: string): Promise<Workflow[]> {
@@ -246,6 +308,8 @@ export async function createWorkflowRun(
     workflowId: string;
     clientNonce: string;
     input: Record<string, unknown>;
+    triggerSource?: "manual" | "webhook" | "schedule" | "git_event" | "api";
+    jobs?: Pick<JobPublisher, "enqueueIn">;
   },
 ): Promise<WorkflowRun | null> {
   return prisma.$transaction(async (tx) => {
@@ -279,6 +343,7 @@ export async function createWorkflowRun(
         workflowId: workflow.id,
         workflowVersion: workflow.latestVersion,
         triggeredByUserId: input.userId,
+        triggerSource: input.triggerSource ?? "manual",
         clientNonce: input.clientNonce,
         input: input.input as Prisma.InputJsonValue,
         nodeRuns: {
@@ -288,16 +353,109 @@ export async function createWorkflowRun(
             status: "PENDING",
           })),
         },
+        events: {
+          create: {
+            sequence: 1,
+            type: "run.queued",
+            data: { source: input.triggerSource ?? "manual" },
+          },
+        },
       },
       include: runInclude,
+    });
+    await input.jobs?.enqueueIn(tx, {
+      name: "workflow.continue",
+      payload: { runId: created.id },
+      availableAt: new Date(Date.now() + 60_000),
+      replaceKey: `workflow:${created.id}`,
+      maxAttempts: 25,
     });
     return runDto(created);
   });
 }
 
 export async function getWorkflowRun(prisma: PrismaClient, spaceId: string, id: string) {
-  const row = await prisma.workflowRun.findFirst({ where: { id, spaceId }, include: runInclude });
-  return row ? runDto(row) : null;
+  const row = await prisma.workflowRun.findFirst({
+    where: { id, spaceId },
+    include: runDetailsInclude,
+  });
+  return row ? runDetailsDto(row) : null;
+}
+
+export async function getWorkflowNodeRun(
+  prisma: PrismaClient,
+  spaceId: string,
+  runId: string,
+  nodeId: string,
+) {
+  const row = await prisma.workflowNodeRun.findFirst({
+    where: { workflowRunId: runId, spaceId, nodeId },
+  });
+  if (!row) return null;
+  return WorkflowNodeExecutionSchema.parse(nodeExecutionDto(row));
+}
+
+function nodeExecutionDto(row: {
+  id: string;
+  nodeId: string;
+  nodeType: string;
+  status: string;
+  input: unknown;
+  output: unknown;
+  error: string | null;
+  history: unknown;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  durationMs: number | null;
+}) {
+  const attemptRecords = readJsonColumn(
+    WorkflowNodeExecutionSchema.shape.attemptRecords,
+    row.history,
+    { table: "workflow_node_runs", column: "history", id: row.id },
+    "reject",
+  );
+  return {
+    nodeId: row.nodeId,
+    nodeType: row.nodeType,
+    status: row.status,
+    input: row.input,
+    output: row.output,
+    error: row.error,
+    attempts: attemptRecords.length,
+    startedAt: row.startedAt?.toISOString() ?? null,
+    completedAt: row.completedAt?.toISOString() ?? null,
+    durationMs: row.durationMs,
+    attemptRecords,
+  };
+}
+
+export async function appendWorkflowRunEvent(
+  tx: Prisma.TransactionClient,
+  input: {
+    spaceId: string;
+    runId: string;
+    type: string;
+    nodeId?: string;
+    data?: Record<string, unknown>;
+  },
+) {
+  await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM workflow_runs WHERE id = ${input.runId} AND "spaceId" = ${input.spaceId} FOR UPDATE
+  `;
+  const latest = await tx.workflowRunEvent.aggregate({
+    where: { workflowRunId: input.runId, spaceId: input.spaceId },
+    _max: { sequence: true },
+  });
+  return tx.workflowRunEvent.create({
+    data: {
+      spaceId: input.spaceId,
+      workflowRunId: input.runId,
+      sequence: (latest._max.sequence ?? 0) + 1,
+      type: input.type,
+      ...(input.nodeId ? { nodeId: input.nodeId } : {}),
+      data: (input.data ?? {}) as Prisma.InputJsonValue,
+    },
+  });
 }
 
 export async function listWorkflowRuns(
@@ -332,5 +490,52 @@ export async function cancelQueuedWorkflowRun(prisma: PrismaClient, spaceId: str
       data: { status: "CANCELLED" },
     });
     return "cancelled" as const;
+  });
+}
+
+export async function requestWorkflowRunCancellation(
+  prisma: PrismaClient,
+  spaceId: string,
+  id: string,
+  jobs?: Pick<JobPublisher, "cancelIn">,
+) {
+  return prisma.$transaction(async (tx) => {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM workflow_runs WHERE id = ${id} AND "spaceId" = ${spaceId} FOR UPDATE
+    `;
+    if (!rows[0]) return "missing" as const;
+    const run = await tx.workflowRun.findFirst({
+      where: { id, spaceId },
+      select: { status: true, cancellationRequestedAt: true },
+    });
+    if (!run) return "missing" as const;
+    if (run.status === "QUEUED") {
+      await tx.workflowRun.update({
+        where: { id },
+        data: { status: "CANCELLED", completedAt: new Date(), cancellationRequestedAt: new Date() },
+      });
+      await tx.workflowNodeRun.updateMany({
+        where: { workflowRunId: id, spaceId, status: { in: ["PENDING", "READY"] } },
+        data: { status: "CANCELLED", completedAt: new Date() },
+      });
+      await appendWorkflowRunEvent(tx, { spaceId, runId: id, type: "run.cancelled" });
+      await jobs?.cancelIn(tx, `workflow:${id}`);
+      return "cancelled" as const;
+    }
+    if (["RUNNING", "WAITING_APPROVAL"].includes(run.status)) {
+      if (!run.cancellationRequestedAt) {
+        await tx.workflowRun.update({
+          where: { id },
+          data: { cancellationRequestedAt: new Date() },
+        });
+        await appendWorkflowRunEvent(tx, {
+          spaceId,
+          runId: id,
+          type: "run.cancellation_requested",
+        });
+      }
+      return "requested" as const;
+    }
+    return "not-running" as const;
   });
 }

@@ -1,5 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { WorkflowNode, WorkflowNodeType, WorkflowRun } from "@rakazo/contracts";
+import type { WorkflowNode, WorkflowNodeExecution, WorkflowNodeType } from "@rakazo/contracts";
 import { WorkflowNodeSchema, WorkflowNodeTypeSchema, workflowNodePorts } from "@rakazo/contracts";
 import {
   Button,
@@ -10,7 +10,6 @@ import {
   Input,
   OptionSelect,
   SectionHeading,
-  Spinner,
   Textarea,
 } from "@rakazo/ui-web";
 import { useQuery } from "@tanstack/react-query";
@@ -28,9 +27,8 @@ import {
 } from "@xyflow/react";
 import { Copy, Plus, Trash2 } from "lucide-react";
 import type { DragEvent, ReactNode } from "react";
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Notice } from "../../components/Notice";
-import { formatRelativeTime } from "../../lib/locale/relative-time";
 import { useSpaceQueries } from "../../lib/query/query";
 import { errorText } from "../../lib/query/user-error";
 import type {
@@ -109,6 +107,13 @@ export function NodeLibrary({
   const { t } = useLingui();
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<WorkflowNodeCategory | "all">("all");
+  const categoryOptions = [
+    { value: "Triggers" as const, label: t`Triggers` },
+    { value: "AI Agents" as const, label: t`AI Agents` },
+    { value: "Executors" as const, label: t`Executors` },
+    { value: "Logic" as const, label: t`Logic` },
+    { value: "Human Interaction" as const, label: t`Human Interaction` },
+  ];
   const entries = Object.values(WORKFLOW_NODE_REGISTRY).filter((entry) => {
     const matchesCategory = category === "all" || entry.category === category;
     const matchesSearch = `${entry.label} ${entry.category}`
@@ -141,10 +146,7 @@ export function NodeLibrary({
         aria-label={t`Filter by category`}
         value={category}
         onValueChange={setCategory}
-        options={[
-          { value: "all", label: t`All categories` },
-          ...WORKFLOW_NODE_CATEGORIES.map((value) => ({ value, label: categoryLabel(value, t) })),
-        ]}
+        options={[{ value: "all", label: t`All categories` }, ...categoryOptions]}
       />
       {entries.length ? (
         categories.map((group) => {
@@ -154,9 +156,9 @@ export function NodeLibrary({
             <section
               key={group}
               className="flex flex-col gap-2"
-              aria-label={categoryLabel(group, t)}
+              aria-label={categoryOptions.find((option) => option.value === group)?.label}
             >
-              <SectionHeading variant="label">{categoryLabel(group, t)}</SectionHeading>
+              <SectionHeading variant="label">{categoryReactLabel(group)}</SectionHeading>
               {groupEntries.map((entry) => {
                 const Icon = entry.icon;
                 return (
@@ -189,24 +191,6 @@ export function NodeLibrary({
   );
 }
 
-function categoryLabel(
-  category: WorkflowNodeCategory,
-  t: (message: TemplateStringsArray) => string,
-): string {
-  switch (category) {
-    case "Triggers":
-      return t`Triggers`;
-    case "AI Agents":
-      return t`AI Agents`;
-    case "Executors":
-      return t`Executors`;
-    case "Logic":
-      return t`Logic`;
-    case "Human Interaction":
-      return t`Human Interaction`;
-  }
-}
-
 export function WorkflowInspector({
   workflow,
   selectedNode,
@@ -232,6 +216,14 @@ export function WorkflowInspector({
     enabled: Boolean(selectedNode && isBotNode(selectedNode)),
   });
   const nodeFields = selectedNode ? WORKFLOW_NODE_REGISTRY[selectedNode.type].fields : [];
+  const optionLabels: Record<string, string> = {
+    pull_request: t`Pull request`,
+    issue: t`Issue`,
+    release: t`Release`,
+    push: t`Push`,
+    wait_all: t`Wait for all`,
+    first_complete: t`First complete`,
+  };
 
   function updateNode(patch: Partial<WorkflowNode>) {
     if (!selectedNode) return;
@@ -239,7 +231,7 @@ export function WorkflowInspector({
     if (parsed.success) onChangeNode(parsed.data);
   }
 
-  function updateConfig(key: string, value: string | number | boolean) {
+  function updateConfig(key: string, value: unknown) {
     if (!selectedNode) return;
     const parsed = WorkflowNodeSchema.safeParse({
       ...selectedNode,
@@ -298,7 +290,7 @@ export function WorkflowInspector({
                       value={String(value)}
                       options={(field.options ?? []).map((option) => ({
                         ...option,
-                        label: optionLabel(option.value, option.label, t),
+                        label: optionLabels[option.value] ?? option.label,
                       }))}
                       onValueChange={(next) => updateConfig(field.key, next)}
                     />
@@ -338,6 +330,12 @@ export function WorkflowInspector({
                         if (typeof checked === "boolean") updateConfig(field.key, checked);
                       }}
                     />
+                  ) : field.control === "json" ? (
+                    <JsonConfigField
+                      id={fieldId}
+                      value={value}
+                      onChange={(next) => updateConfig(field.key, next)}
+                    />
                   ) : (
                     <Input
                       id={fieldId}
@@ -354,10 +352,51 @@ export function WorkflowInspector({
               );
             })}
           </FieldGroup>
-          {selectedNode.type !== "trigger.manual" ? (
+          {!isWorkflowNodeExecutable(selectedNode.type) ? (
             <Notice tone="warning">
-              <Trans>These settings are saved now. Workflow execution is not available yet.</Trans>
+              <Trans>This node is saved with the workflow but does not execute yet.</Trans>
             </Notice>
+          ) : null}
+          {isWorkflowNodeExecutable(selectedNode.type) ? (
+            <>
+              <SectionHeading variant="label">
+                <Trans>Execution policy</Trans>
+              </SectionHeading>
+              <FieldGroup>
+                <ExecutionNumberField
+                  id={`${nodeNameId}-max-attempts`}
+                  label={t`Maximum attempts`}
+                  value={selectedNode.execution?.maxAttempts ?? 1}
+                  min={1}
+                  max={5}
+                  onChange={(value) =>
+                    updateNode(updateExecution(selectedNode, "maxAttempts", value))
+                  }
+                />
+                <ExecutionNumberField
+                  id={`${nodeNameId}-retry-delay`}
+                  label={t`Retry delay in seconds`}
+                  value={selectedNode.execution?.retryDelaySeconds ?? 1}
+                  min={0}
+                  max={60}
+                  onChange={(value) =>
+                    updateNode(updateExecution(selectedNode, "retryDelaySeconds", value))
+                  }
+                />
+                {selectedNode.type !== "executor.http_request" ? (
+                  <ExecutionNumberField
+                    id={`${nodeNameId}-timeout`}
+                    label={t`Node timeout in seconds`}
+                    value={selectedNode.execution?.timeoutSeconds ?? 30}
+                    min={1}
+                    max={300}
+                    onChange={(value) =>
+                      updateNode(updateExecution(selectedNode, "timeoutSeconds", value))
+                    }
+                  />
+                ) : null}
+              </FieldGroup>
+            </>
           ) : null}
         </>
       ) : selectedCount > 1 ? (
@@ -399,35 +438,118 @@ export function WorkflowInspector({
   );
 }
 
+function JsonConfigField({
+  id,
+  value,
+  onChange,
+}: {
+  id: string;
+  value: unknown;
+  onChange: (value: unknown) => void;
+}) {
+  const { t } = useLingui();
+  const serialized = value === undefined ? "" : JSON.stringify(value, null, 2);
+  const [text, setText] = useState(serialized);
+  const [invalid, setInvalid] = useState(false);
+  useEffect(() => {
+    setText(serialized);
+    setInvalid(false);
+  }, [serialized]);
+  return (
+    <>
+      <Textarea
+        id={id}
+        aria-invalid={invalid}
+        value={text}
+        onChange={(event) => {
+          const next = event.target.value;
+          setText(next);
+          if (!next.trim()) {
+            setInvalid(false);
+            onChange(undefined);
+            return;
+          }
+          try {
+            onChange(JSON.parse(next));
+            setInvalid(false);
+          } catch {
+            setInvalid(true);
+          }
+        }}
+        className="font-mono text-caption"
+        rows={5}
+      />
+      {invalid ? <Notice tone="error">{t`Enter valid JSON.`}</Notice> : null}
+    </>
+  );
+}
+
+function ExecutionNumberField({
+  id,
+  label,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <Input
+        id={id}
+        type="number"
+        min={min}
+        max={max}
+        value={value}
+        onChange={(event) => {
+          const next = event.currentTarget.valueAsNumber;
+          if (Number.isInteger(next) && next >= min && next <= max) onChange(next);
+        }}
+      />
+    </Field>
+  );
+}
+
+function updateExecution(
+  node: WorkflowNode,
+  key: "timeoutSeconds" | "maxAttempts" | "retryDelaySeconds",
+  value: number,
+) {
+  const current = {
+    timeoutSeconds:
+      node.execution?.timeoutSeconds ??
+      (node.type === "executor.http_request" ? node.config.timeoutSeconds : 30),
+    maxAttempts: node.execution?.maxAttempts ?? 1,
+    retryDelaySeconds: node.execution?.retryDelaySeconds ?? 1,
+  };
+  return { execution: { ...current, [key]: value } };
+}
+
+function isWorkflowNodeExecutable(type: WorkflowNodeType) {
+  return new Set([
+    "trigger.manual",
+    "executor.http_request",
+    "logic.if_else",
+    "logic.switch",
+    "logic.parallel",
+    "logic.merge",
+    "logic.wait",
+  ]).has(type);
+}
+
 function isBotNode(node: WorkflowNode) {
   return (
     node.type === "agent.rakazo" ||
     node.type === "agent.rakazo_chief" ||
     node.type === "agent.specialized_bot"
   );
-}
-
-function optionLabel(
-  value: string,
-  fallback: string,
-  t: (message: TemplateStringsArray) => string,
-) {
-  switch (value) {
-    case "pull_request":
-      return t`Pull request`;
-    case "issue":
-      return t`Issue`;
-    case "release":
-      return t`Release`;
-    case "push":
-      return t`Push`;
-    case "wait_all":
-      return t`Wait for all`;
-    case "first_complete":
-      return t`First complete`;
-    default:
-      return fallback;
-  }
 }
 
 function workflowPortLabel(label: string, t: (message: TemplateStringsArray) => string) {
@@ -457,6 +579,7 @@ export function WorkflowCanvas({
   draft,
   selectedNodeIds,
   selectedEdgeIds,
+  executionStatuses,
   onSelectionChange,
   onEditorChange,
   onAddNode,
@@ -464,6 +587,7 @@ export function WorkflowCanvas({
   draft: EditableWorkflow;
   selectedNodeIds: string[];
   selectedEdgeIds: string[];
+  executionStatuses?: ReadonlyMap<string, WorkflowNodeExecution["status"]>;
   onSelectionChange: (nodes: WorkflowCanvasNode[], edges: WorkflowCanvasEdge[]) => void;
   onEditorChange: (state: WorkflowEditorState, recordHistory?: boolean) => void;
   onAddNode: (type: WorkflowNodeType, position?: { x: number; y: number }) => void;
@@ -474,8 +598,8 @@ export function WorkflowCanvas({
   const selectedEdges = useMemo(() => new Set(selectedEdgeIds), [selectedEdgeIds]);
   const dragHasHistory = useRef(false);
   const nodes = useMemo(
-    () => canvasNodes(draft.definition, draft.layout, selectedNodes),
-    [draft.definition, draft.layout, selectedNodes],
+    () => canvasNodes(draft.definition, draft.layout, selectedNodes, executionStatuses),
+    [draft.definition, draft.layout, selectedNodes, executionStatuses],
   );
   const edges = useMemo(
     () => canvasEdges(draft.definition, selectedEdges),
@@ -600,6 +724,43 @@ export function WorkflowCanvas({
   );
 }
 
+function nodeStatusTone(status: WorkflowNodeExecution["status"]) {
+  switch (status) {
+    case "COMPLETED":
+      return "bg-success/10 text-success";
+    case "FAILED":
+      return "bg-destructive/10 text-destructive";
+    case "RUNNING":
+    case "READY":
+      return "bg-primary/10 text-primary";
+    case "WAITING":
+      return "bg-warning/10 text-warning";
+    default:
+      return "bg-muted text-muted-foreground";
+  }
+}
+
+function nodeStatusLabel(status: WorkflowNodeExecution["status"]) {
+  switch (status) {
+    case "PENDING":
+      return <Trans>Pending</Trans>;
+    case "READY":
+      return <Trans>Ready</Trans>;
+    case "RUNNING":
+      return <Trans>Running</Trans>;
+    case "WAITING":
+      return <Trans>Waiting</Trans>;
+    case "COMPLETED":
+      return <Trans>Completed</Trans>;
+    case "FAILED":
+      return <Trans>Failed</Trans>;
+    case "SKIPPED":
+      return <Trans>Skipped</Trans>;
+    case "CANCELLED":
+      return <Trans>Cancelled</Trans>;
+  }
+}
+
 function WorkflowCanvasNodeView({ data, selected }: NodeProps<WorkflowCanvasNode>) {
   const { t } = useLingui();
   const workflowNode = data.workflowNode;
@@ -607,6 +768,7 @@ function WorkflowCanvasNodeView({ data, selected }: NodeProps<WorkflowCanvasNode
   const Icon = definition.icon;
   const ports = workflowNodePorts(workflowNode);
   const title = workflowNode.name || getWorkflowNodeLabel(workflowNode.type);
+  const executionStatus = data.executionStatus;
   return (
     <div
       className={`relative min-w-52 rounded-xl border bg-card px-3 py-2.5 text-card-foreground shadow-sm ${selected ? "border-primary ring-2 ring-primary/20" : "border-border"}`}
@@ -639,6 +801,13 @@ function WorkflowCanvasNodeView({ data, selected }: NodeProps<WorkflowCanvasNode
           {workflowNode.description}
         </p>
       ) : null}
+      {executionStatus ? (
+        <span
+          className={`mt-2 inline-flex rounded-full px-2 py-0.5 text-caption ${nodeStatusTone(executionStatus)}`}
+        >
+          {nodeStatusLabel(executionStatus)}
+        </span>
+      ) : null}
       {ports.outputs.map((port, index) => (
         <Handle
           key={port.id}
@@ -654,69 +823,7 @@ function WorkflowCanvasNodeView({ data, selected }: NodeProps<WorkflowCanvasNode
   );
 }
 
-export function WorkflowExecutions({ workflowId }: { workflowId: string }) {
-  const { t } = useLingui();
-  const queries = useSpaceQueries();
-  const options = queries.workflows.listRuns.queryOptions({ input: { workflowId, limit: 25 } });
-  const runs = useQuery({ ...options, refetchOnMount: "always" });
-  return (
-    <section className="max-h-56 shrink-0 overflow-y-auto border-t border-border bg-background p-4">
-      <SectionHeading variant="label" className="mb-3">
-        <Trans>Recent executions</Trans>
-      </SectionHeading>
-      {runs.isPending ? (
-        <div
-          className="flex items-center gap-2 py-2 text-body-sm text-muted-foreground"
-          role="status"
-        >
-          <Spinner aria-label={t`Loading executions`} />
-          <Trans>Loading executions</Trans>
-        </div>
-      ) : runs.error ? (
-        <Notice tone="error">{errorText(runs.error, t`Could not load executions.`)}</Notice>
-      ) : runs.data?.length ? (
-        <ul className="divide-y divide-border">
-          {runs.data.map((run) => (
-            <li key={run.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
-              <span className="text-body-sm font-medium">{runStatus(run)}</span>
-              <span className="text-body-sm text-muted-foreground">
-                <Trans>Version {run.workflowVersion}</Trans>
-              </span>
-              <time
-                className="text-body-sm text-muted-foreground"
-                dateTime={run.createdAt}
-                title={new Date(run.createdAt).toLocaleString()}
-              >
-                {formatRelativeTime(run.createdAt)}
-              </time>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="text-body-sm text-muted-foreground">
-          <Trans>No executions yet</Trans>
-        </p>
-      )}
-    </section>
-  );
-}
-
-function runStatus(run: WorkflowRun) {
-  switch (run.status) {
-    case "QUEUED":
-      return <Trans>Queued</Trans>;
-    case "RUNNING":
-      return <Trans>Running</Trans>;
-    case "WAITING_APPROVAL":
-      return <Trans>Waiting for approval</Trans>;
-    case "COMPLETED":
-      return <Trans>Completed</Trans>;
-    case "FAILED":
-      return <Trans>Failed</Trans>;
-    case "CANCELLED":
-      return <Trans>Cancelled</Trans>;
-  }
-}
+export { WorkflowExecutions } from "./WorkflowExecutionPanel";
 
 function categoryReactLabel(category: WorkflowNodeCategory): ReactNode {
   switch (category) {

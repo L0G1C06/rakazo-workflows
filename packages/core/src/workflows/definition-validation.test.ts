@@ -57,6 +57,43 @@ describe("validateWorkflowDefinition", () => {
     ).toEqual([]);
   });
 
+  it("allows publishing only node types with an execution implementation", () => {
+    const supported = WorkflowDefinitionSchema.parse({
+      schemaVersion: 1,
+      nodes: [
+        { id: "manual", type: "trigger.manual", config: {} },
+        {
+          id: "request",
+          type: "executor.http_request",
+          config: { method: "GET", url: "https://example.com" },
+        },
+        { id: "condition", type: "logic.if_else", config: { expression: "true" } },
+        {
+          id: "switch",
+          type: "logic.switch",
+          config: { expression: "{{inputs.action}}", caseValues: "build" },
+        },
+        { id: "parallel", type: "logic.parallel", config: { branches: 2 } },
+        { id: "merge", type: "logic.merge", config: { mode: "wait_all" } },
+        { id: "wait", type: "logic.wait", config: { durationSeconds: 1 } },
+      ],
+      edges: [],
+    });
+    expect(validateWorkflowDefinition(supported, true)).toEqual([]);
+
+    const unsupported = WorkflowDefinitionSchema.parse({
+      schemaVersion: 1,
+      nodes: [
+        { id: "manual", type: "trigger.manual", config: {} },
+        { id: "review", type: "human.review", config: { instructions: "Review" } },
+      ],
+      edges: [],
+    });
+    expect(validateWorkflowDefinition(unsupported, true)).toContain(
+      "Workflow contains nodes without execution support",
+    );
+  });
+
   it("rejects malformed node configuration and unknown configuration keys", () => {
     expect(
       validateWorkflowDefinition({

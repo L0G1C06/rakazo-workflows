@@ -32,7 +32,7 @@ Implementado nesta entrega:
 4. Procedimentos oRPC autenticados para criar, listar, obter, editar draft com controle de concorrência, validar, publicar, remover sem histórico e iniciar/listar/consultar/cancelar runs.
 5. O disparo guarda autor, inputs, versão imutável e nodes em `PENDING`. Uma chave idempotente (`clientNonce`) evita criar runs duplicados.
 6. O cancelamento só atende runs `QUEUED`. Nenhum node é apresentado como executado.
-7. Inputs são JSON comum persistido por Space; esta fase não oferece armazenamento de credenciais. Não incluir valores secretos nesses inputs.
+7. Inputs são JSON comum persistido por Space; o motor limita inputs iniciais a 256 KB e dados por etapa a 128 KB. Não incluir valores secretos nesses inputs.
 8. A página de gerenciamento web/desktop está registrada em `/app/workflows`, habilitada pela opção Workflows em Labs e usa os procedimentos RPC autenticados para listar, criar, consultar, editar e remover drafts. A interface inclui estados de carregamento, vazio e erro; mobile não mostra um atalho para uma página sem destino nativo.
 
 Ficam para as fases seguintes: execução DAG e agendamento imediato com backup durável; outputs, logs e tentativas; integração executável com bots; duplicação de workflows. A primeira migração adiciona tabelas e políticas sem alterar tabelas existentes.
@@ -49,24 +49,28 @@ Validação da fundação: checks de `contracts`, `core`, `db` e `api`; testes d
 4. Cada tipo tem configuração Zod estrita, valores iniciais e campos próprios no Inspector. Referências a agentes/bots usam a lista real de bots acessível no Space e são revalidadas no servidor ao salvar, validar e publicar.
 5. Nodes são posicionados, selecionados, duplicados e removidos; conexões usam portas específicas para ramificações, são verificadas no editor contra portas/tipos/ciclos e revalidadas pelo servidor. O Manual Trigger mantém seu comportamento anterior.
 6. Definição tipada e layout seguem separados no contrato existente. Save e reload preservam tipo, configuração, conexões, posições e viewport, sem migração de banco.
-7. Toolbar salva com `expectedUpdatedAt` e consulta validação da API. Todos os tipos podem ser salvos como draft, mas a publicação continua restrita ao Manual Trigger até que o engine registre handlers reais. Em conflito, as alterações locais continuam visíveis até a pessoa escolher recarregar a versão remota.
-8. A área Executions lista os estados e versões que a API já persistiu, por consulta sob demanda e sinais do Space. Não oferece iniciar execução enquanto o motor da Fase 3 não executa nodes.
-9. O canvas fica no web/desktop. O mobile mantém a degradação segura da Fase 1 e não mostra navegação para uma tela que não existe nativamente.
+7. Toolbar salva com `expectedUpdatedAt` e consulta validação da API. Todos os tipos podem ser salvos como draft; publicação aceita somente Manual Trigger, HTTP Request e nós de lógica que possuem executor real. Em conflito, as alterações locais continuam visíveis até a pessoa escolher recarregar a versão remota.
+8. A área Executions consome estados, versões, inputs, outputs, eventos e tentativas persistidos; oferece iniciar e cancelar a execução, com atualização pelos sinais do Space e sem polling.
+9. O canvas e o acompanhamento visual ficam no web/desktop. O mobile mantém a degradação segura da Fase 1 e não mostra navegação para uma tela que não existe nativamente.
 
 Critério de saída atendido: todas as categorias podem ser usadas para montar um workflow; configuração específica, conexões e layout salvos são reabertos da API, o servidor continua sendo a fonte de verdade e a UI não simula execução.
 
 ### Fase 3 — Workflow Engine
 
-1. Interpretar snapshot publicado no backend e calcular nodes prontos a partir do DAG.
-2. Implementar scheduler de cada execução, execução paralela limitada por WorkflowRun, estados transacionais, tentativa, timeout e cancelamento.
-3. Integrar a execução imediata, os jobs de backup, handoff, leases/fences e reconciliação ao worker existente.
-4. Persistir outputs e logs estruturados com limites, redaction e correlação node/attempt.
-5. Recuperar execução após queda sem repetir efeito externo incerto; exigir idempotência para handlers com efeitos.
-6. Emitir sinal de atualização estreito após commit e remover estado terminal conforme política de retenção definida.
+Implementado:
 
-Começar com um node manual e um node determinístico interno que tenha utilidade real e não execute comandos externos. Expandir somente depois de validar as transições e recuperação no Postgres.
+1. `packages/core/src/workflows/node-executors.ts` define um registry tipado; tipos sem executor retornam erro explícito e não podem ser publicados.
+2. `packages/adapters/src/workflows/engine.ts` coordena o snapshot imutável; `engine-dag.ts` resolve dependências e ramos, enquanto `engine-data.ts` valida os dados persistidos e limita valores. O engine agenda até quatro etapas prontas e usa `withLease` para coordenação entre processos.
+3. A API começa o trabalho no processo que recebeu o disparo. O job `workflow.continue` é gravado na mesma transação como recuperação Graphile; o worker existente continua execuções e espera suspensa.
+4. A Fase 3 adiciona `WorkflowRunEvent`, histórico JSON tipado de tentativas em `WorkflowNodeRun`, outputs, logs, inputs por etapa, wake time e cancelamento solicitado. Transições de run e etapa têm tabela explícita em `packages/core/src/workflows/states.ts`; a coordenação usa os leases compartilhados do Rakazo.
+5. Executores reais: Manual Trigger, HTTP Request, If / Else, Switch, Parallel, Merge e Wait. HTTP bloqueia destinos privados e especiais, resolve DNS uma vez, fixa o IP validado, não segue redirecionamentos e limita a resposta a 128 KB.
+6. Falha durante efeito externo incerto após queda é marcada como FAILED sem reexecução automática. Retentativas só ocorrem em erro explicitamente recuperável; HTTP só marca 5xx como repetível para GET, PUT e DELETE.
+7. Studio permite fornecer inputs JSON, selecionar histórico, acompanhar estados por nó, consultar inputs, outputs, logs, eventos e duração e solicitar cancelamento. A leitura é atualizada por sinais do Space, sem polling.
+8. O limite por execução é quatro nós concorrentes, por nó é até cinco tentativas e 300 s, dados por etapa e saída final são limitados a 128 KB, e uma execução pode durar até 25 horas para suportar Wait de até 24 horas.
 
-Critério de saída: execução persistente sequencial e paralela de nodes registrados, com recuperação, logs e estados precisos.
+Limites intencionais desta fase: agentes, triggers Webhook/Schedule/Git, shell, Docker, Test Runner, approvals e integrações externas ainda não executam e não podem ser publicados. O canvas visual é web/Electron; mobile não mostra a página do Studio. HTTP não tem ainda um cofre de credenciais por Workflow, portanto cabeçalhos de autenticação diretos são bloqueados.
+
+Critério de saída atendido para os sete executores publicados: execução persistente sequencial e paralela, outputs, retomada de Wait, cancelamento, histórico e tratamento conservador de falhas após interrupção.
 
 ### Fase 4 — Integração Rakazo
 

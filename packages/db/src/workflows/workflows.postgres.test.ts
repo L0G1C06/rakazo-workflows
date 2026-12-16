@@ -57,7 +57,7 @@ describePostgres("workflow foundation (PostgreSQL)", () => {
     );
     const definition = {
       schemaVersion: 1 as const,
-      nodes: [{ id: "manual", type: "trigger.manual", config: {} }],
+      nodes: [{ id: "manual", type: "trigger.manual" as const, config: {} }],
       edges: [],
     };
     const draft = await runAsTenant(tenant, () =>

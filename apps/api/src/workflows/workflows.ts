@@ -1,14 +1,15 @@
 import { ClientError, validateWorkflowDefinition } from "@rakazo/core";
 import {
-  cancelQueuedWorkflowRun,
   createWorkflow,
   createWorkflowRun,
   getWorkflow,
+  getWorkflowNodeRun,
   getWorkflowRun,
   listWorkflowRuns,
   listWorkflows,
   publishWorkflow,
   removeWorkflow,
+  requestWorkflowRunCancellation,
   updateWorkflowDraft,
 } from "@rakazo/db";
 import type { RouterContext } from "../routes/context.js";
@@ -123,9 +124,11 @@ export function workflowsRoutes(ctx: RouterContext) {
           spaceId: context.actor.spaceId,
           userId: context.actor.userId,
           workflowId,
+          jobs: deps.jobs,
           ...runInput,
         });
         if (!run) throw new ClientError("CONFLICT", "Publish this workflow before starting it.");
+        deps.workflowRunner?.start(run.id);
         return run;
       }),
       getRun: authed.workflows.getRun.handler(async ({ context, input }) => {
@@ -133,24 +136,33 @@ export function workflowsRoutes(ctx: RouterContext) {
         if (!run) throw new ClientError("NOT_FOUND", "Workflow execution not found.");
         return run;
       }),
+      getNodeRun: authed.workflows.getNodeRun.handler(async ({ context, input }) => {
+        const node = await getWorkflowNodeRun(
+          deps.prisma,
+          context.actor.spaceId,
+          input.runId,
+          input.nodeId,
+        );
+        if (!node) throw new ClientError("NOT_FOUND", "Workflow node execution not found.");
+        return node;
+      }),
       listRuns: authed.workflows.listRuns.handler(async ({ context, input }) => {
         const workflow = await getWorkflow(deps.prisma, context.actor.spaceId, input.workflowId);
         if (!workflow) throw new ClientError("NOT_FOUND", "Workflow not found.");
         return listWorkflowRuns(deps.prisma, context.actor.spaceId, input.workflowId, input.limit);
       }),
       cancelRun: authed.workflows.cancelRun.handler(async ({ context, input }) => {
-        const result = await cancelQueuedWorkflowRun(
+        const result = await requestWorkflowRunCancellation(
           deps.prisma,
           context.actor.spaceId,
           input.runId,
+          deps.jobs,
         );
         if (result === "missing")
           throw new ClientError("NOT_FOUND", "Workflow execution not found.");
-        if (result === "not-queued")
-          throw new ClientError(
-            "CONFLICT",
-            "Only a queued execution can be cancelled in this phase.",
-          );
+        if (result === "not-running")
+          throw new ClientError("CONFLICT", "This execution has already finished.");
+        if (result === "requested") deps.workflowRunner?.cancel(input.runId);
         return { ok: true as const };
       }),
     },

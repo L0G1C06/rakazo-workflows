@@ -1,4 +1,9 @@
-import type { WorkflowDefinition, WorkflowEdge, WorkflowLayout } from "@rakazo/contracts";
+import type {
+  WorkflowDefinition,
+  WorkflowEdge,
+  WorkflowLayout,
+  WorkflowNodeExecution,
+} from "@rakazo/contracts";
 import { workflowNodePorts } from "@rakazo/contracts";
 import type { Edge, Node, Viewport } from "@xyflow/react";
 
@@ -6,6 +11,7 @@ export const WORKFLOW_CANVAS_NODE = "workflow";
 
 type WorkflowCanvasNodeData = {
   workflowNode: WorkflowDefinition["nodes"][number];
+  executionStatus?: WorkflowNodeExecution["status"];
 };
 
 export type WorkflowCanvasNode = Node<WorkflowCanvasNodeData, typeof WORKFLOW_CANVAS_NODE>;
@@ -65,6 +71,7 @@ export function canvasNodes(
   definition: WorkflowDefinition,
   layout: WorkflowLayout,
   selectedIds: ReadonlySet<string> = new Set(),
+  executionStates: ReadonlyMap<string, WorkflowNodeExecution["status"]> = new Map(),
 ): WorkflowCanvasNode[] {
   return definition.nodes.map((workflowNode, index) => ({
     id: workflowNode.id,
@@ -74,7 +81,12 @@ export function canvasNodes(
       y: 72 + Math.floor(index / 4) * 150,
     },
     selected: selectedIds.has(workflowNode.id),
-    data: { workflowNode },
+    data: {
+      workflowNode,
+      ...(executionStates.has(workflowNode.id)
+        ? { executionStatus: executionStates.get(workflowNode.id) }
+        : {}),
+    },
   }));
 }
 

@@ -2185,19 +2185,26 @@ model WorkflowRun {
   workflowVersion   Int
   version           WorkflowVersion   @relation(fields: [workflowId, spaceId, workflowVersion], references: [workflowId, spaceId, version], onDelete: Restrict)
   triggeredByUserId String
+  triggerSource     String            @default("manual")
   clientNonce       String
   status            String            @default("QUEUED")
   input             Json              @default("{}")
+  output            Json              @default("{}")
   error             String?
+  durationMs        Int?
+  cancellationRequestedAt DateTime?
+  wakeAt            DateTime?
   createdAt         DateTime          @default(now())
   startedAt         DateTime?
   completedAt       DateTime?
   nodeRuns          WorkflowNodeRun[]
+  events            WorkflowRunEvent[]
 
   @@unique([spaceId, workflowId, clientNonce])
   @@unique([id, spaceId])
   @@index([spaceId, workflowId, createdAt])
   @@index([status, createdAt])
+  @@index([status, wakeAt])
   @@map("workflow_runs")
 }
 
@@ -2210,11 +2217,36 @@ model WorkflowNodeRun {
   nodeId        String
   nodeType      String
   status        String      @default("PENDING")
+  input         Json        @default("{}")
+  output        Json?
+  error         String?
+  history       Json        @default("[]")
+  activePorts   Json        @default("[]")
+  wakeAt        DateTime?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  durationMs    Int?
   createdAt     DateTime    @default(now())
-
   @@unique([workflowRunId, nodeId])
+  @@unique([id, spaceId])
   @@index([spaceId, workflowRunId, status])
   @@map("workflow_node_runs")
+}
+
+model WorkflowRunEvent {
+  id            String      @id @default(cuid())
+  spaceId       String
+  workflowRunId String
+  sequence      Int
+  type          String
+  nodeId        String?
+  data          Json        @default("{}")
+  createdAt     DateTime    @default(now())
+  workflowRun   WorkflowRun @relation(fields: [workflowRunId, spaceId], references: [id, spaceId], onDelete: Cascade)
+
+  @@unique([workflowRunId, sequence])
+  @@index([spaceId, workflowRunId, createdAt])
+  @@map("workflow_run_events")
 }
 
 enum RoutineItemDecision {

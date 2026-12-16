@@ -11,6 +11,7 @@ export const SEAT_LEASE_PREFIX = "billing-seats:";
 export interface BackgroundJobPayloads {
   [SEAT_SYNC_TASK]: { organizationId: string };
   "run.continue": { runId: string };
+  "workflow.continue": { runId: string };
   "page.revise": { requestId: string };
   /** Removes an installed page app whose token was never used: its install never finished. */
   "page.app-unused": { appId: string };
@@ -290,6 +291,7 @@ const payloadSchemas = {
   "page.revise": z.object({ requestId: z.string().min(1) }),
   "page.app-unused": z.object({ appId: z.string().min(1) }),
   "run.continue": z.object({ runId: z.string().min(1) }),
+  "workflow.continue": z.object({ runId: z.string().min(1) }),
   "routine.wakeup": z.object({
     routineId: z.string().min(1),
     scheduledFor: z.string().datetime({ offset: true }),

@@ -1,19 +1,28 @@
 import "@xyflow/react/style.css";
 
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { Workflow, WorkflowNode, WorkflowNodeType } from "@rakazo/contracts";
+import type {
+  Workflow,
+  WorkflowNode,
+  WorkflowNodeExecution,
+  WorkflowNodeType,
+} from "@rakazo/contracts";
 import { WorkflowNodeSchema } from "@rakazo/contracts";
+import { followStream } from "@rakazo/core";
 import {
   Button,
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
+  Field,
+  FieldLabel,
   SectionHeading,
   Spinner,
+  Textarea,
   toast,
 } from "@rakazo/ui-web";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ReactFlowProvider } from "@xyflow/react";
 import {
   ArrowLeft,
@@ -26,12 +35,13 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Notice } from "../../components/Notice";
 import { formatRelativeTime } from "../../lib/locale/relative-time";
 import { useSave, useSpaceQueries } from "../../lib/query/query";
+import { spaceChanged } from "../../lib/query/space-changes";
 import { errorCode, errorText } from "../../lib/query/user-error";
 import {
   NodeLibrary,
@@ -45,6 +55,8 @@ import { removeWorkflowEditorSelection } from "./workflow-editor-model";
 import { WORKFLOW_NODE_REGISTRY } from "./workflow-node-registry";
 
 type EditableWorkflow = WorkflowEditorDraftData;
+type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+type JsonObject = Record<string, JsonValue>;
 
 type WorkflowEditorDraft = {
   workflowId: string;
@@ -96,6 +108,17 @@ function WorkflowStudio({ workflowId }: { workflowId: string }) {
   const { t } = useLingui();
   const navigate = useNavigate();
   const queries = useSpaceQueries();
+  const queryClient = useQueryClient();
+  useEffect(
+    () =>
+      followStream(
+        (signal) => queries.notifications.subscribe.call(undefined, { signal }),
+        (frame) => {
+          if (frame.type === "workflows") void spaceChanged("workflows", queryClient);
+        },
+      ),
+    [queries, queryClient],
+  );
   const detailOptions = queries.workflows.get.queryOptions({ input: { workflowId } });
   const detail = useQuery({ ...detailOptions, refetchOnMount: "always" });
   const workflow = detail.data?.workflow;
@@ -109,6 +132,10 @@ function WorkflowStudio({ workflowId }: { workflowId: string }) {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [runsOpen, setRunsOpen] = useState(false);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [executeOpen, setExecuteOpen] = useState(false);
+  const [runInputText, setRunInputText] = useState("{}");
+  const [runInputError, setRunInputError] = useState(false);
 
   function resetDraft(workflow: Workflow, clearHistory = false) {
     const next = editorDraftFromWorkflow(workflow);
@@ -160,6 +187,60 @@ function WorkflowStudio({ workflowId }: { workflowId: string }) {
     },
   });
 
+  const runsOptions = queries.workflows.listRuns.queryOptions({
+    input: { workflowId, limit: 25 },
+  });
+  const runs = useQuery({ ...runsOptions, refetchOnMount: "always" });
+  useEffect(() => {
+    if (!selectedRunId && runs.data?.[0]) setSelectedRunId(runs.data[0].id);
+  }, [runs.data, selectedRunId]);
+  const selectedRunOptions = queries.workflows.getRun.queryOptions({
+    input: { runId: selectedRunId ?? "" },
+  });
+  const selectedRun = useQuery({
+    ...selectedRunOptions,
+    enabled: Boolean(selectedRunId),
+    refetchOnMount: "always",
+  });
+
+  const startRun = useSave({
+    save: (input: JsonObject, rpc) =>
+      rpc.workflows.startRun({
+        workflowId,
+        clientNonce: crypto.randomUUID(),
+        input,
+      }),
+    stale: [runsOptions.queryKey],
+    failed: t`Could not start workflow execution.`,
+    onSaved: (run) => {
+      setSelectedRunId(run.id);
+      setRunsOpen(true);
+      setExecuteOpen(false);
+      setRunInputText("{}");
+      toast.success(t`Execution started`);
+    },
+  });
+  const cancelRun = useSave({
+    save: (runId: string, rpc) => rpc.workflows.cancelRun({ runId }),
+    stale: [runsOptions.queryKey, selectedRunOptions.queryKey],
+    failed: t`Could not cancel workflow execution.`,
+    onSaved: () => toast.success(t`Cancellation requested`),
+  });
+
+  function executeWorkflow() {
+    let input: JsonValue;
+    try {
+      input = JSON.parse(runInputText);
+      if (!input || typeof input !== "object" || Array.isArray(input))
+        throw new Error("Workflow input must be a JSON object");
+    } catch {
+      setRunInputError(true);
+      return;
+    }
+    setRunInputError(false);
+    startRun.run(input as JsonObject);
+  }
+
   const publish = useSave({
     save: (input: { workflowId: string; expectedUpdatedAt: string }, rpc) =>
       rpc.workflows.publish(input),
@@ -186,6 +267,13 @@ function WorkflowStudio({ workflowId }: { workflowId: string }) {
   const selectedNodes = draft
     ? draft.current.definition.nodes.filter((node) => selectedNodeIds.includes(node.id))
     : [];
+  const executionStatuses = useMemo(
+    () =>
+      new Map<string, WorkflowNodeExecution["status"]>(
+        (selectedRun.data?.nodes ?? []).map((node) => [node.nodeId, node.status]),
+      ),
+    [selectedRun.data?.nodes],
+  );
   function updateCurrent(
     updateEditable: (current: EditableWorkflow) => EditableWorkflow,
     recordHistory = true,
@@ -411,6 +499,17 @@ function WorkflowStudio({ workflowId }: { workflowId: string }) {
           <Trans>Executions</Trans>
         </Button>
         <Button
+          size="sm"
+          disabled={workflow.status !== "PUBLISHED" || dirty || startRun.pending}
+          onClick={() => {
+            setRunInputError(false);
+            setExecuteOpen(true);
+          }}
+        >
+          {startRun.pending ? <Spinner data-icon="inline-start" /> : null}
+          <Trans>Execute</Trans>
+        </Button>
+        <Button
           variant="ghost"
           size="icon"
           aria-label={t`Undo`}
@@ -525,6 +624,7 @@ function WorkflowStudio({ workflowId }: { workflowId: string }) {
               draft={draft.current}
               selectedNodeIds={selectedNodeIds}
               selectedEdgeIds={selectedEdgeIds}
+              executionStatuses={executionStatuses}
               onSelectionChange={(nodes, edges) => {
                 const nextNodeIds = nodes.map((node) => node.id);
                 const nextEdgeIds = edges.map((edge) => edge.id);
@@ -541,7 +641,20 @@ function WorkflowStudio({ workflowId }: { workflowId: string }) {
               onAddNode={addNode}
             />
           </ReactFlowProvider>
-          {runsOpen ? <WorkflowExecutions workflowId={workflowId} /> : null}
+          {runsOpen ? (
+            <WorkflowExecutions
+              runs={runs.data}
+              runsPending={runs.isPending}
+              runsError={runs.error}
+              selectedRunId={selectedRunId}
+              selectedRun={selectedRun.data}
+              selectedRunPending={selectedRun.isPending}
+              selectedRunError={selectedRun.error}
+              cancelPending={cancelRun.pending}
+              onSelectRun={setSelectedRunId}
+              onCancelRun={() => selectedRunId && cancelRun.run(selectedRunId)}
+            />
+          ) : null}
         </div>
         <aside className="hidden w-72 shrink-0 flex-col border-s border-border bg-sidebar xl:flex">
           <WorkflowInspector
@@ -603,6 +716,50 @@ function WorkflowStudio({ workflowId }: { workflowId: string }) {
               }))
             }
           />
+        </DialogContent>
+      </Dialog>
+      <Dialog open={executeOpen} onOpenChange={setExecuteOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              <Trans>Execute workflow</Trans>
+            </DialogTitle>
+          </DialogHeader>
+          <Field>
+            <FieldLabel htmlFor="workflow-run-input">
+              <Trans>Initial inputs (JSON)</Trans>
+            </FieldLabel>
+            <Textarea
+              id="workflow-run-input"
+              value={runInputText}
+              onChange={(event) => {
+                setRunInputText(event.target.value);
+                setRunInputError(false);
+              }}
+              rows={8}
+              className="font-mono text-caption"
+              aria-invalid={runInputError}
+            />
+          </Field>
+          {runInputError ? (
+            <Notice tone="error">
+              <Trans>Enter a valid JSON object for the workflow inputs.</Trans>
+            </Notice>
+          ) : null}
+          {startRun.error ? (
+            <Notice tone="error">
+              {errorText(startRun.error, t`Could not start workflow execution.`)}
+            </Notice>
+          ) : null}
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setExecuteOpen(false)}>
+              <Trans>Cancel</Trans>
+            </Button>
+            <Button disabled={startRun.pending} onClick={executeWorkflow}>
+              {startRun.pending ? <Spinner data-icon="inline-start" /> : null}
+              <Trans>Execute</Trans>
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
       <div className="flex items-center justify-between border-t border-border px-4 py-2 text-body-sm text-muted-foreground">

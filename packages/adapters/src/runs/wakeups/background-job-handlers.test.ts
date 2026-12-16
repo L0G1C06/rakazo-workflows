@@ -268,6 +268,35 @@ describe("createBackgroundJobHandlers", () => {
     expect(continueRun).toHaveBeenCalledTimes(2);
   });
 
+  it("resumes a workflow as its owning Space and signals that Space after the write", async () => {
+    const seen: unknown[] = [];
+    const continueWorkflow = vi.fn(async () => {
+      seen.push(currentDbContext());
+    });
+    const findUnique = vi.fn(async () => ({
+      spaceId: owner.spaceId,
+      triggeredByUserId: owner.userId,
+    }));
+    const publishSpaceChange = vi.fn(async () => undefined);
+    const handlers = createBackgroundJobHandlers({
+      executor: {} as unknown as ReturnType<typeof createRunExecutor>,
+      prisma: { workflowRun: { findUnique } } as unknown as PrismaClient,
+      events: { publishSpaceChange } as unknown as ThreadEvents,
+      workerId: "worker-1",
+      continueWorkflow,
+    } as unknown as Parameters<typeof createBackgroundJobHandlers>[0]);
+
+    await handlers["workflow.continue"]({ runId: "workflow-run-1" });
+
+    expect(seen).toEqual([{ kind: "tenant", ...owner }]);
+    expect(findUnique).toHaveBeenCalledWith({
+      where: { id: "workflow-run-1" },
+      select: { spaceId: true, triggeredByUserId: true },
+    });
+    expect(continueWorkflow).toHaveBeenCalledExactlyOnceWith("workflow-run-1");
+    expect(publishSpaceChange).toHaveBeenCalledExactlyOnceWith(owner.spaceId, "workflows");
+  });
+
   it("holds a paused Space's jobs without running them, but still stops its runs", async () => {
     const wakeRoutine = vi.fn(async () => undefined);
     const continueRun = vi.fn(async () => undefined);

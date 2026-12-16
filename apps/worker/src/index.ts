@@ -34,6 +34,7 @@ import {
   createRunRuntime,
   createRunSandbox,
   createTicketChangeNotifier,
+  createWorkflowEngine,
   drainRuns,
   emailProviderConfigFromEnv,
   GraphileJobPublisher,
@@ -148,6 +149,7 @@ async function main() {
   const runs = new RunStarter(realtime, { signal: shutdown.signal });
   const jobs: JobPublisher & JobQueueOrder =
     inMemoryJobs ?? new RunJobPublisher(prisma, new GraphileJobPublisher(pool, prisma), runs);
+  const workflowEngine = createWorkflowEngine({ prisma, jobs, events });
   foundation.useJobs(jobs);
   const connectors = createConnectorRuntime(env, { prisma, secrets, events, jobs });
   const sandbox = await createRunSandbox(sandboxProvider, {
@@ -226,6 +228,7 @@ async function main() {
     pageRevisionRuntime: new PiAgentRuntime(),
     mediaGeneration,
     meetingWork: meetingProvider && meetings.work.bind(meetings),
+    continueWorkflow: workflowEngine.continueRun,
     meetingCalendar,
     prisma,
     runtime,
@@ -315,6 +318,7 @@ async function main() {
       try {
         await stopHealth?.();
         await reconciler.stop();
+        await workflowEngine.stop();
         await jobHost.stop();
         await email?.drain?.();
         await accountEmail?.drain?.();

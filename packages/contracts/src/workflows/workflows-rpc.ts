@@ -4,12 +4,20 @@ import { Id, IsoDate } from "../ids.js";
 import {
   WorkflowDefinitionSchema,
   WorkflowLayoutSchema,
+  WorkflowRunDetailsSchema,
   WorkflowRunSchema,
   WorkflowSchema,
   WorkflowVersionSchema,
 } from "./workflow.js";
 
 const workflowId = z.object({ workflowId: Id });
+const workflowInput = z
+  .record(z.string(), z.json())
+  .default({})
+  .refine(
+    (value) => new TextEncoder().encode(JSON.stringify(value)).byteLength <= 256 * 1024,
+    "Workflow inputs cannot exceed 256 KB",
+  );
 
 export const workflowsRpc = {
   workflows: {
@@ -40,11 +48,14 @@ export const workflowsRpc = {
       .input(
         workflowId.extend({
           clientNonce: z.string().trim().min(1).max(200),
-          input: z.record(z.string(), z.json()).default({}),
+          input: workflowInput,
         }),
       )
       .output(WorkflowRunSchema),
-    getRun: oc.input(z.object({ runId: Id })).output(WorkflowRunSchema),
+    getRun: oc.input(z.object({ runId: Id })).output(WorkflowRunDetailsSchema),
+    getNodeRun: oc
+      .input(z.object({ runId: Id, nodeId: Id }))
+      .output(WorkflowRunDetailsSchema.shape.nodes.element),
     listRuns: oc
       .input(workflowId.extend({ limit: z.number().int().min(1).max(100).default(25) }))
       .output(z.array(WorkflowRunSchema)),

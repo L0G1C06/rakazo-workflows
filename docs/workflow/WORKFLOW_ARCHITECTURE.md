@@ -178,6 +178,20 @@ Conclusão validada: a integração compila e o build web passa sem trocar React
 
 Referências oficiais consultadas em 2026-12-16: [migração para React Flow 13](https://reactflow.dev/learn/troubleshooting/migrate-to-v13), [quick start](https://reactflow.dev/learn) e [ReactFlowProvider](https://reactflow.dev/api-reference/react-flow-provider).
 
+## Estado implementado na Fase 3
+
+O engine vive em `packages/adapters/src/workflows/engine.ts` e reutiliza `JobPublisher`, o Graphile Worker existente, RLS/tenancy Prisma e sinais `workflows` por Space. A API cria run e backup Graphile na mesma transação; após commit, inicia no processo API. O worker recebe `workflow.continue` para recuperação e retomada de waits. Não há fila ou banco separado.
+
+As novas estruturas Prisma são `WorkflowRunEvent` e o histórico JSON tipado de tentativas em cada `WorkflowNodeRun`, além de campos aditivos de cancelamento, wake time, inputs/outputs, erro e duração nos registros existentes. A execução distribuída reutiliza `withLease` e sua tabela compartilhada, e o backup Graphile usa a infraestrutura existente. A migração `20270209000000_workflow_engine` é aditiva. Eventos recebem sequência sob lock de linha do run, e registros de execução mantêm isolamento de Space por RLS e chaves compostas.
+
+O registry em `packages/core/src/workflows/node-executors.ts` implementa Manual Trigger, HTTP Request, If / Else, Switch, Parallel, Merge e Wait. A publicação aceita somente esses tipos. Cada executor recebe o nó, a identidade e versão do workflow, a origem da execução, as entradas do run, as variáveis globais fornecidas em `input.variables` e os outputs de nós ancestrais. A lógica de dados aceita referências `{{inputs.*}}`, `{{variables.*}}` e `{{nodes.<id>.output.*}}`; expressões não executam JavaScript. A concorrência é limitada a quatro nós por run. O histórico tipado guarda cada tentativa; retries só ocorrem em erro marcado como repetível. O timeout máximo é 300 s e Wait persiste o deadline e devolve o worker.
+
+HTTP limita a resposta a 128 KB e a configuração não pode atribuir cabeçalhos de transporte ou autenticação direta. DNS é validado e pinado no dispatcher e redirects não são seguidos. Efeitos externos em andamento quando o worker perde lease são encerrados como falha incerta, sem repetição automática. O limite total de execução é 25 horas, permitindo Wait de até 24 horas.
+
+O Studio web/Electron agora chama `startRun`, consulta detalhes persistidos, mostra estado por nó, inputs, outputs, tentativas, logs, duração e eventos e envia cancelamento. Leituras são atualizadas por sinais de Space; nenhum polling é usado. Mobile não apresenta o canvas e não oferece uma tela nativa de execução nesta entrega.
+
+Ainda não executam: bots/agentes, Webhook/Schedule/Git triggers, Shell, Docker, Test Runner, approval/review/user input e providers externos. Uma integração de credenciais para HTTP também permanece pendente; headers de autenticação configurados diretamente são bloqueados.
+
 ## Riscos técnicos e controles
 
 | Risco                                        | Evidência ou impacto                                                                                                                               | Controle proposto                                                                                                                              |

@@ -321,12 +321,14 @@ export function createRunRuntime(
     /** Answers the lifecycle-mail job where account mail is configured. */
     meetingWork?: (job: BackgroundJobPayloads["meeting.work"]) => Promise<unknown>;
     lifecycleEmail?: (job: BackgroundJobPayloads["email.lifecycle"]) => Promise<void>;
+    continueWorkflow?: (runId: string) => Promise<void>;
   },
 ) {
   const {
     messaging,
     isMessagingInstallationActive,
     lifecycleEmail,
+    continueWorkflow,
     meetingWork,
     pageRevisionRuntime,
     ...executorDeps
@@ -466,6 +468,7 @@ export function createRunRuntime(
     phoneCalls: deps.phoneCalls,
     maxUploadSizeBytes: env.maxUploadSizeBytes,
     lifecycleEmail,
+    continueWorkflow,
     meetingWork,
     meetingCalendarSync:
       meetingCalendar && (({ connectionId }) => meetingCalendar.sync(connectionId)),

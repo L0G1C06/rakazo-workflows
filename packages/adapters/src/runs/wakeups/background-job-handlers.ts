@@ -142,6 +142,8 @@ export function createBackgroundJobHandlers(deps: {
   pageRevisionWork?: (requestId: string, attempt?: BackgroundJobAttempt) => Promise<void>;
   meetingWork?: (job: BackgroundJobPayloads["meeting.work"]) => Promise<unknown>;
   lifecycleEmail?: (job: BackgroundJobPayloads["email.lifecycle"]) => Promise<void>;
+  /** Resumes a durable workflow execution from its published version. */
+  continueWorkflow?: (runId: string) => Promise<void>;
   /** Derives each task callback's signing secret; see `taskCallbackRootKey`. Absent sends none. */
   taskCallbackRootKey?: string;
 }): BackgroundJobHandlers {
@@ -149,6 +151,13 @@ export function createBackgroundJobHandlers(deps: {
   const cleanupDeps = { prisma: deps.prisma, secrets: deps.secretStore };
   const run = ({ runId }: { runId: string }) =>
     deps.prisma.run.findUnique({ where: { id: runId }, select: OWNER });
+  const workflow = async ({ runId }: { runId: string }) => {
+    const row = await deps.prisma.workflowRun.findUnique({
+      where: { id: runId },
+      select: { spaceId: true, triggeredByUserId: true },
+    });
+    return row ? { spaceId: row.spaceId, userId: row.triggeredByUserId } : null;
+  };
   const routine = ({ routineId }: { routineId: string }) =>
     deps.prisma.routine.findUnique({ where: { id: routineId }, select: OWNER });
   const computer = ({ computerId }: { computerId: string }) =>
@@ -256,6 +265,14 @@ export function createBackgroundJobHandlers(deps: {
       await delivery?.deliverRun(payload.runId).catch((error) => {
         delivery.reportFailure("messaging reply delivery error", error);
       });
+    }),
+    "workflow.continue": asOwner(workflow, async ({ runId }, _execution, { spaceId }) => {
+      if (!deps.continueWorkflow) throw new Error("Workflow execution handler is unavailable");
+      try {
+        await deps.continueWorkflow(runId);
+      } finally {
+        await deps.events.publishSpaceChange?.(spaceId, "workflows");
+      }
     }),
     "messaging.send": async ({ outboundId }, _execution, attempt) => {
       await holdForSpaceOf(async () => {

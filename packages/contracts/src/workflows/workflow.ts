@@ -53,6 +53,9 @@ const HttpRequestConfigSchema = z
   .object({
     method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).default("GET"),
     url: z.string().max(2048).default(""),
+    headers: z.record(z.string().min(1).max(100), z.string().max(2000)).default({}),
+    query: z.record(z.string().min(1).max(100), z.string().max(2000)).default({}),
+    body: z.json().optional(),
     timeoutSeconds: z.number().int().min(1).max(300).default(30),
   })
   .strict();
@@ -136,6 +139,14 @@ const WorkflowNodeBaseSchema = z.object({
   id: Id,
   name: z.string().trim().min(1).max(120).optional(),
   description: z.string().max(2000).optional(),
+  execution: z
+    .object({
+      timeoutSeconds: z.number().int().min(1).max(300).default(30),
+      maxAttempts: z.number().int().min(1).max(5).default(1),
+      retryDelaySeconds: z.number().int().min(0).max(60).default(1),
+    })
+    .strict()
+    .optional(),
 });
 
 export const WorkflowNodeSchema = z.discriminatedUnion("type", [
@@ -309,6 +320,43 @@ const WorkflowNodeRunStatusSchema = z.enum([
   "CANCELLED",
 ]);
 
+const WorkflowNodeAttemptSchema = z.object({
+  attempt: z.number().int().positive(),
+  status: WorkflowNodeRunStatusSchema,
+  input: z.record(z.string(), z.json()),
+  output: z.record(z.string(), z.json()).nullable(),
+  error: z.string().nullable(),
+  logs: z.array(z.object({ level: z.enum(["info", "warning", "error"]), message: z.string() })),
+  startedAt: IsoDate,
+  completedAt: IsoDate.nullable(),
+  durationMs: z.number().int().nonnegative().nullable(),
+});
+export type WorkflowNodeAttempt = z.infer<typeof WorkflowNodeAttemptSchema>;
+
+export const WorkflowNodeExecutionSchema = z.object({
+  nodeId: Id,
+  nodeType: WorkflowNodeTypeSchema,
+  status: WorkflowNodeRunStatusSchema,
+  input: z.record(z.string(), z.json()),
+  output: z.record(z.string(), z.json()).nullable(),
+  error: z.string().nullable(),
+  attempts: z.number().int().nonnegative(),
+  startedAt: IsoDate.nullable(),
+  completedAt: IsoDate.nullable(),
+  durationMs: z.number().int().nonnegative().nullable(),
+  attemptRecords: z.array(WorkflowNodeAttemptSchema),
+});
+export type WorkflowNodeExecution = z.infer<typeof WorkflowNodeExecutionSchema>;
+
+const WorkflowRunEventSchema = z.object({
+  sequence: z.number().int().positive(),
+  type: z.string().min(1).max(100),
+  nodeId: Id.nullable(),
+  data: z.record(z.string(), z.json()),
+  createdAt: IsoDate,
+});
+export type WorkflowRunEvent = z.infer<typeof WorkflowRunEventSchema>;
+
 export const WorkflowSchema = z.object({
   id: Id,
   name: z.string().min(1).max(120),
@@ -342,11 +390,20 @@ export const WorkflowRunSchema = z.object({
   workflowId: Id,
   workflowVersion: z.number().int().positive(),
   status: WorkflowRunStatusSchema,
+  triggerSource: z.enum(["manual", "webhook", "schedule", "git_event", "api"]),
   input: z.record(z.string(), z.json()),
+  output: z.record(z.string(), z.json()),
   error: z.string().nullable(),
+  durationMs: z.number().int().nonnegative().nullable(),
   nodes: z.array(WorkflowNodeRunSchema),
   createdAt: IsoDate,
   startedAt: IsoDate.nullable(),
   completedAt: IsoDate.nullable(),
 });
 export type WorkflowRun = z.infer<typeof WorkflowRunSchema>;
+
+export const WorkflowRunDetailsSchema = WorkflowRunSchema.extend({
+  nodes: z.array(WorkflowNodeExecutionSchema),
+  events: z.array(WorkflowRunEventSchema),
+});
+export type WorkflowRunDetails = z.infer<typeof WorkflowRunDetailsSchema>;

@@ -2,8 +2,8 @@
 
 import { i18n } from "@lingui/core";
 import { I18nProvider } from "@lingui/react";
-import type { Workflow, WorkflowDefinition } from "@rakazo/contracts";
-import { flush } from "@rakazo/core/test-async";
+import type { Workflow, WorkflowDefinition, WorkflowRunDetails } from "@rakazo/contracts";
+import { deferred, flush } from "@rakazo/core/test-async";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -11,6 +11,9 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 const rpcMock = vi.hoisted(() => ({
+  notifications: {
+    subscribe: vi.fn(),
+  },
   bots: {
     list: vi.fn(),
   },
@@ -23,6 +26,10 @@ const rpcMock = vi.hoisted(() => ({
     validate: vi.fn(),
     publish: vi.fn(),
     listRuns: vi.fn(),
+    startRun: vi.fn(),
+    getRun: vi.fn(),
+    getNodeRun: vi.fn(),
+    cancelRun: vi.fn(),
   },
 }));
 
@@ -38,6 +45,7 @@ import { WorkflowsPage } from "./WorkflowsPage";
 
 let queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 let workflows: Workflow[] = [];
+let workflowChange: ReturnType<typeof deferred<{ type: "workflows" }>> | null = null;
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
@@ -51,6 +59,7 @@ afterEach(async () => {
   container.remove();
   queryClient.clear();
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  workflowChange = null;
   vi.unstubAllGlobals();
 });
 
@@ -65,6 +74,17 @@ beforeEach(() => {
     },
   );
   workflows = [];
+  workflowChange = null;
+  rpcMock.notifications.subscribe
+    .mockReset()
+    .mockImplementation((_input: unknown, { signal }: { signal: AbortSignal }) =>
+      (async function* () {
+        if (workflowChange) yield await workflowChange.promise;
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+      })(),
+    );
   rpcMock.bots.list
     .mockReset()
     .mockResolvedValue([{ id: "agent-one", name: "Atlas", archivedAt: null }]);
@@ -140,6 +160,10 @@ beforeEach(() => {
       };
     });
   rpcMock.workflows.listRuns.mockReset().mockResolvedValue([]);
+  rpcMock.workflows.startRun.mockReset();
+  rpcMock.workflows.getRun.mockReset();
+  rpcMock.workflows.getNodeRun.mockReset();
+  rpcMock.workflows.cancelRun.mockReset().mockResolvedValue({ ok: true });
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
 });
@@ -300,6 +324,171 @@ it("creates, reads, updates, and deletes a workflow through the RPC procedures",
   await clickConfirmation("Delete");
   expect(container.textContent).toContain("No workflows yet");
   expect(rpcMock.workflows.remove.mock.calls[0]?.[0]).toEqual({ workflowId: "workflow-one" });
+});
+
+it("starts a published workflow, shows persisted node state and outputs, and requests cancellation", async () => {
+  const workflow = makeWorkflow({
+    status: "PUBLISHED",
+    latestVersion: 1,
+    definition: {
+      schemaVersion: 1,
+      nodes: [{ id: "saved-trigger", type: "trigger.manual", config: {} }],
+      edges: [],
+    },
+  });
+  workflows = [workflow];
+  const run = {
+    id: "run-one",
+    workflowId: workflow.id,
+    workflowVersion: 1,
+    status: "RUNNING" as const,
+    triggerSource: "manual" as const,
+    input: { branch: "main" },
+    output: {},
+    error: null,
+    durationMs: null,
+    nodes: [
+      { nodeId: "saved-trigger", nodeType: "trigger.manual" as const, status: "RUNNING" as const },
+    ],
+    createdAt: "2026-12-16T14:00:00.000Z",
+    startedAt: "2026-12-16T14:00:00.100Z",
+    completedAt: null,
+  };
+  rpcMock.workflows.listRuns.mockResolvedValue([run]);
+  rpcMock.workflows.startRun.mockResolvedValue(run);
+  rpcMock.workflows.getRun.mockResolvedValue({
+    ...run,
+    nodes: [
+      {
+        nodeId: "saved-trigger",
+        nodeType: "trigger.manual",
+        status: "RUNNING",
+        input: { branch: "main" },
+        output: null,
+        error: null,
+        attempts: 1,
+        startedAt: run.startedAt,
+        completedAt: null,
+        durationMs: null,
+        attemptRecords: [],
+      },
+    ],
+    events: [
+      {
+        sequence: 1,
+        type: "run.started",
+        nodeId: null,
+        data: {},
+        createdAt: run.startedAt,
+      },
+    ],
+  });
+
+  await mount("/app/workflows/workflow-one");
+  expect(button("Execute")).toBeDefined();
+  expect(button("Execute")?.hasAttribute("disabled")).toBe(false);
+  await click("Execute");
+  const runInput = document.getElementById("workflow-run-input");
+  expect(runInput).not.toBeNull();
+  if (!(runInput instanceof HTMLTextAreaElement)) throw new Error("Missing workflow input editor");
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    setter?.call(runInput, '{"branch":"main"}');
+    runInput.dispatchEvent(new Event("input", { bubbles: true }));
+    runInput.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const dialogExecute = [
+    ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+  ].find((node) => node.textContent?.trim() === "Execute");
+  await act(async () => dialogExecute?.click());
+  await settle();
+
+  expect(rpcMock.workflows.startRun).toHaveBeenCalledWith({
+    workflowId: "workflow-one",
+    clientNonce: expect.any(String),
+    input: { branch: "main" },
+  });
+  await settle();
+  expect(container.textContent).toContain("Execution started");
+  expect(container.querySelector('[data-testid="workflow-canvas-node"]')?.textContent).toContain(
+    "Running",
+  );
+  expect(button("Cancel execution")).toBeDefined();
+  await click("Cancel execution");
+  expect(rpcMock.workflows.cancelRun).toHaveBeenCalledWith({ runId: "run-one" });
+});
+
+it("updates execution outputs from workflow signals without reloading the page", async () => {
+  workflowChange = deferred<{ type: "workflows" }>();
+  const workflow = makeWorkflow({ status: "PUBLISHED", latestVersion: 1 });
+  workflows = [workflow];
+  const run = {
+    id: "run-live",
+    workflowId: workflow.id,
+    workflowVersion: 1,
+    status: "RUNNING" as const,
+    triggerSource: "manual" as const,
+    input: {},
+    output: {},
+    error: null,
+    durationMs: null,
+    nodes: [{ nodeId: "trigger", nodeType: "trigger.manual" as const, status: "RUNNING" as const }],
+    createdAt: "2026-12-16T14:00:00.000Z",
+    startedAt: "2026-12-16T14:00:00.100Z",
+    completedAt: null,
+  };
+  const nodeRun = {
+    nodeId: "trigger",
+    nodeType: "trigger.manual" as const,
+    status: "RUNNING" as const,
+    input: {},
+    output: null,
+    error: null,
+    attempts: 1,
+    startedAt: run.startedAt,
+    completedAt: null,
+    durationMs: null,
+    attemptRecords: [],
+  };
+  let runDetails: WorkflowRunDetails = {
+    ...run,
+    nodes: [nodeRun],
+    events: [
+      {
+        sequence: 1,
+        type: "run.started",
+        nodeId: null,
+        data: {},
+        createdAt: run.startedAt,
+      },
+    ],
+  };
+  rpcMock.workflows.listRuns.mockResolvedValue([run]);
+  rpcMock.workflows.getRun.mockImplementation(async () => runDetails);
+
+  await mount("/app/workflows/workflow-one");
+  await click("Executions");
+  await vi.waitFor(() => expect(rpcMock.workflows.getRun).toHaveBeenCalled());
+  expect(container.textContent).not.toContain("response-ready");
+
+  runDetails = {
+    ...runDetails,
+    status: "COMPLETED" as const,
+    output: { message: "response-ready" },
+    nodes: [
+      {
+        ...nodeRun,
+        status: "COMPLETED" as const,
+        output: { message: "response-ready" },
+        completedAt: "2026-12-16T14:00:01.000Z",
+      },
+    ],
+  };
+  await act(async () => workflowChange?.resolve({ type: "workflows" }));
+  await settle();
+
+  expect(rpcMock.workflows.getRun).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toContain("response-ready");
 });
 
 it("undoes and redoes canvas edits", async () => {

@@ -30,7 +30,14 @@ export const WORKFLOW_NODE_CATEGORIES = [
 ] as const;
 
 export type WorkflowNodeCategory = (typeof WORKFLOW_NODE_CATEGORIES)[number];
-type WorkflowNodeFieldControl = "text" | "textarea" | "number" | "select" | "checkbox" | "bot";
+type WorkflowNodeFieldControl =
+  | "text"
+  | "textarea"
+  | "number"
+  | "select"
+  | "checkbox"
+  | "bot"
+  | "json";
 
 type WorkflowNodeField<K extends WorkflowNodeType> = {
   key: Extract<keyof WorkflowNodeConfigMap[K], string>;
@@ -137,7 +144,7 @@ export const WORKFLOW_NODE_REGISTRY = {
     category: "Executors",
     label: "HTTP Request",
     icon: Globe,
-    defaultConfig: { method: "GET", url: "", timeoutSeconds: 30 },
+    defaultConfig: { method: "GET", url: "", headers: {}, query: {}, timeoutSeconds: 30 },
     fields: [
       {
         key: "method",
@@ -148,6 +155,9 @@ export const WORKFLOW_NODE_REGISTRY = {
         })),
       },
       { key: "url", control: "text" },
+      { key: "headers", control: "json" },
+      { key: "query", control: "json" },
+      { key: "body", control: "json" },
       { key: "timeoutSeconds", control: "number", min: 1, max: 300 },
     ],
   }),
@@ -333,6 +343,12 @@ export function getWorkflowNodeFieldLabel(type: WorkflowNodeType, key: string) {
       return <Trans>Bot</Trans>;
     case "url":
       return <Trans>URL</Trans>;
+    case "headers":
+      return <Trans>Headers (JSON)</Trans>;
+    case "query":
+      return <Trans>Query parameters (JSON)</Trans>;
+    case "body":
+      return <Trans>Request body (JSON)</Trans>;
     case "timeoutSeconds":
       return <Trans>Timeout in seconds</Trans>;
     case "command":

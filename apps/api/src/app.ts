@@ -45,6 +45,7 @@ import {
   createRunRuntime,
   createRunSandbox,
   createTicketChangeNotifier,
+  createWorkflowEngine,
   drainRuns,
   fetchGitHubRepo,
   GraphileJobPublisher,
@@ -319,6 +320,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   const runs = inMemoryJobs ? undefined : new RunStarter(realtime, { signal: shutdown.signal });
   const jobs =
     inMemoryJobs ?? new RunJobPublisher(prisma, new GraphileJobPublisher(jobPool!, prisma), runs!);
+  const workflowEngine = createWorkflowEngine({ prisma, jobs, events });
   foundation.useJobs(jobs);
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
@@ -713,6 +715,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     boardEvents,
     auth,
     jobs,
+    workflowRunner: workflowEngine,
     sandbox,
     memory,
     memoryProviders,
@@ -958,8 +961,8 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         shutdown.abort();
         const stoppingHomeCleanup = stopHomeCleanup();
         const stoppingSeats = bestEffort("stop seat worker", seatWorker?.stop());
-        // Aborted runs and live phone calls hand themselves back while realtime is still open.
-        const runsStopped = Promise.all([runs?.stop(), phoneCalls.drain()]);
+        // Aborted runs, workflows and live phone calls hand themselves back while realtime is open.
+        const runsStopped = Promise.all([runs?.stop(), workflowEngine.stop(), phoneCalls.drain()]);
         // The next release polls for chat messages now; replies from turns still running send.
         await messagingRuntime?.stopReceiving();
         await options.connectionsClosed;

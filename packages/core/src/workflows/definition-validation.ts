@@ -8,7 +8,15 @@ const TRIGGER_TYPES = new Set([
   "trigger.schedule",
   "trigger.git_event",
 ]);
-const PUBLISHABLE_NODE_TYPES = new Set(["trigger.manual"]);
+const PUBLISHABLE_NODE_TYPES = new Set([
+  "trigger.manual",
+  "executor.http_request",
+  "logic.if_else",
+  "logic.switch",
+  "logic.parallel",
+  "logic.merge",
+  "logic.wait",
+]);
 
 export function validateWorkflowDefinition(value: unknown, requireComplete = false): string[] {
   const parsed = WorkflowDefinitionSchema.safeParse(value);
