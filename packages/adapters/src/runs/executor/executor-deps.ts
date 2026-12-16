@@ -82,6 +82,8 @@ export interface ExecutorDeps {
   dataDir?: string;
   notifications?: NotificationProvider;
   jobs: JobPublisher;
+  /** Resumes a workflow in this process when one of its Rakazo agent runs finishes. */
+  continueWorkflow?: (runId: string) => Promise<void>;
   /** Publishes board-change signals and wakes ticket owners; absent disables both. */
   onTicketChange?: TicketChangeNotifier;
   /** Labs features this deployment turns on for every account. */

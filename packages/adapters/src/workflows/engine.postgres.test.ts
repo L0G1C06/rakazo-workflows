@@ -15,6 +15,7 @@ import {
   updateWorkflowDraft,
 } from "@rakazo/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { AgentGateway } from "./agent-gateway.js";
 import { createWorkflowEngine } from "./engine.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -439,6 +440,67 @@ describePostgres("workflow engine (PostgreSQL)", () => {
         status: "FAILED",
         attempts: 1,
         error: "Workflow step timed out",
+      });
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("resumes an agent that finishes before its scheduled timeout", async () => {
+    const { run } = await createRun(
+      {
+        schemaVersion: 1,
+        nodes: [
+          { id: "manual", type: "trigger.manual", config: {} },
+          { id: "chief", type: "agent.rakazo_chief", config: { instructions: "Say hello" } },
+        ],
+        edges: [
+          { id: "edge", source: "manual", sourcePort: "out", target: "chief", targetPort: "in" },
+        ],
+      },
+      `agent-resume-${Date.now()}`,
+    );
+    const reference = {
+      spaceId,
+      workflowRunId: run.id,
+      nodeId: "chief",
+      agentId: "chief-bot",
+      taskId: "chief-task",
+      runId: "chief-run",
+    };
+    let completed = false;
+    const result = {
+      reference,
+      agentName: "Chief",
+      status: "COMPLETED" as const,
+      responseText: "Hello World",
+      durationMs: 2_000,
+      delegations: [],
+    };
+    const gateway: AgentGateway = {
+      start: async () => ({ ...result, status: "QUEUED", responseText: undefined }),
+      get: async () =>
+        completed ? result : { ...result, status: "RUNNING", responseText: undefined },
+      cancel: async () => true,
+      cancelAttempt: async () => true,
+    };
+    const engine = createWorkflowEngine({
+      prisma: db.prisma,
+      jobs: testJobs().jobs,
+      agentGateway: gateway,
+    });
+    try {
+      await engine.continueRun(run.id);
+      expect((await readRun(run.id))?.nodes.find(({ nodeId }) => nodeId === "chief")?.status).toBe(
+        "WAITING",
+      );
+
+      completed = true;
+      await engine.continueRun(run.id);
+
+      const finished = await waitForRun(run.id, "COMPLETED");
+      expect(finished.nodes.find(({ nodeId }) => nodeId === "chief")?.output).toMatchObject({
+        responseText: "Hello World",
       });
     } finally {
       await engine.stop();

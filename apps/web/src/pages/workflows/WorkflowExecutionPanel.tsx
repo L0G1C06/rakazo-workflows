@@ -140,6 +140,9 @@ export function WorkflowExecutions({
                           {node.error}
                         </Notice>
                       ) : null}
+                      {isAgentNode(node.nodeType) && node.output ? (
+                        <AgentTaskDetails output={node.output} />
+                      ) : null}
                       <JsonOutput value={node.input} label={t`Inputs`} />
                       {node.output ? <JsonOutput value={node.output} label={t`Output`} /> : null}
                       {node.attemptRecords.flatMap((attempt) =>
@@ -186,6 +189,64 @@ export function WorkflowExecutions({
         </div>
       ) : null}
     </section>
+  );
+}
+
+function AgentTaskDetails({ output }: { output: unknown }) {
+  const { t } = useLingui();
+  if (!output || typeof output !== "object" || Array.isArray(output)) return null;
+  const data = output as Record<string, unknown>;
+  const reference =
+    data.reference && typeof data.reference === "object" && !Array.isArray(data.reference)
+      ? (data.reference as Record<string, unknown>)
+      : undefined;
+  const delegations = Array.isArray(data.delegations) ? data.delegations : [];
+  return (
+    <section className="mt-2 space-y-1 rounded-md border border-border bg-muted/40 p-2 text-caption">
+      {typeof data.agentName === "string" ? (
+        <p>
+          <Trans>Agent: {data.agentName}</Trans>
+        </p>
+      ) : null}
+      {typeof data.status === "string" ? (
+        <p>
+          <Trans>Task status: {data.status}</Trans>
+        </p>
+      ) : null}
+      {typeof reference?.taskId === "string" ? (
+        <p className="break-all text-muted-foreground">
+          <Trans>Task ID: {reference.taskId}</Trans>
+        </p>
+      ) : null}
+      {typeof data.durationMs === "number" ? (
+        <p className="text-muted-foreground">
+          <Trans>Agent duration: {formatDuration(data.durationMs)}</Trans>
+        </p>
+      ) : null}
+      {typeof data.responseText === "string" && data.responseText ? (
+        <Disclosure summary={t`Agent response`} summaryClassName="font-medium">
+          <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap text-caption">
+            {data.responseText}
+          </pre>
+        </Disclosure>
+      ) : null}
+      {delegations.length ? (
+        <Disclosure
+          summary={t`Delegated tasks (${delegations.length})`}
+          summaryClassName="font-medium"
+        >
+          <pre className="mt-2 max-h-32 overflow-auto text-caption">
+            {JSON.stringify(delegations, null, 2)}
+          </pre>
+        </Disclosure>
+      ) : null}
+    </section>
+  );
+}
+
+function isAgentNode(type: string) {
+  return (
+    type === "agent.rakazo" || type === "agent.rakazo_chief" || type === "agent.specialized_bot"
   );
 }
 

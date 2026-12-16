@@ -81,6 +81,26 @@ describe("validateWorkflowDefinition", () => {
     });
     expect(validateWorkflowDefinition(supported, true)).toEqual([]);
 
+    const agentNodes = WorkflowDefinitionSchema.parse({
+      schemaVersion: 1,
+      nodes: [
+        { id: "manual", type: "trigger.manual", config: {} },
+        {
+          id: "agent",
+          type: "agent.rakazo",
+          config: { agentId: "agent-id", instructions: "Review this change" },
+        },
+        { id: "chief", type: "agent.rakazo_chief", config: { instructions: "Coordinate" } },
+        {
+          id: "specialist",
+          type: "agent.specialized_bot",
+          config: { botId: "bot-id", instructions: "Run specialized review" },
+        },
+      ],
+      edges: [],
+    });
+    expect(validateWorkflowDefinition(agentNodes, true)).toEqual([]);
+
     const unsupported = WorkflowDefinitionSchema.parse({
       schemaVersion: 1,
       nodes: [

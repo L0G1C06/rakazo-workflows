@@ -432,6 +432,7 @@ export function createRunRuntime(
       : undefined,
     messagingDelivery,
     web: executorDeps.web ?? createWebProvider(),
+    continueWorkflow,
   });
   const pageRevisions = createPageRevisions({
     prisma: deps.prisma,

@@ -1,3 +1,4 @@
+import type { Actor } from "@rakazo/contracts";
 import { ClientError, validateWorkflowDefinition } from "@rakazo/core";
 import {
   createWorkflow,
@@ -13,7 +14,15 @@ import {
   updateWorkflowDraft,
 } from "@rakazo/db";
 import type { RouterContext } from "../routes/context.js";
-import { workflowAgentReferenceIssues } from "./workflow-agent-references.js";
+import { hasRakazoChief, workflowAgentReferenceIssues } from "./workflow-agent-references.js";
+
+async function availableAgents(repos: RouterContext["repos"], actor: Actor) {
+  const bots = await repos.listBots(actor);
+  return {
+    botIds: new Set(bots.map((bot) => bot.id)),
+    chiefAvailable: hasRakazoChief(bots),
+  };
+}
 
 export function workflowsRoutes(ctx: RouterContext) {
   const { authed, deps, repos } = ctx;
@@ -38,9 +47,8 @@ export function workflowsRoutes(ctx: RouterContext) {
         if (input.definition) {
           const issues = [
             ...validateWorkflowDefinition(input.definition),
-            ...(await workflowAgentReferenceIssues(
-              input.definition,
-              async () => new Set((await repos.listBots(context.actor)).map((bot) => bot.id)),
+            ...(await workflowAgentReferenceIssues(input.definition, () =>
+              availableAgents(repos, context.actor),
             )),
           ];
           if (issues.length > 0)
@@ -71,9 +79,8 @@ export function workflowsRoutes(ctx: RouterContext) {
         if (!result) throw new ClientError("NOT_FOUND", "Workflow not found.");
         const issues = [
           ...validateWorkflowDefinition(result.workflow.definition, true),
-          ...(await workflowAgentReferenceIssues(
-            result.workflow.definition,
-            async () => new Set((await repos.listBots(context.actor)).map((bot) => bot.id)),
+          ...(await workflowAgentReferenceIssues(result.workflow.definition, () =>
+            availableAgents(repos, context.actor),
           )),
         ];
         return {
@@ -86,9 +93,8 @@ export function workflowsRoutes(ctx: RouterContext) {
         if (!current) throw new ClientError("NOT_FOUND", "Workflow not found.");
         const issues = [
           ...validateWorkflowDefinition(current.workflow.definition, true),
-          ...(await workflowAgentReferenceIssues(
-            current.workflow.definition,
-            async () => new Set((await repos.listBots(context.actor)).map((bot) => bot.id)),
+          ...(await workflowAgentReferenceIssues(current.workflow.definition, () =>
+            availableAgents(repos, context.actor),
           )),
         ];
         if (issues.length > 0)

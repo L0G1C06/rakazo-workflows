@@ -8,6 +8,7 @@ import { createMediaGenerationProvider } from "../../media/media-generation-fact
 import { createPaidServiceProvider } from "../../payments/paid-services-factory.js";
 import { promptTaskCallback } from "../../tasks/task-callbacks.js";
 import { createWebProvider } from "../../web/web-provider-factory.js";
+import { workflowContinuationJob } from "../../workflows/jobs.js";
 import { assembleRunTurn } from "../assembly/run-assembly.js";
 import {
   notifyRoutineRetryAttemptsExhausted,
@@ -61,6 +62,22 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
       // A caller waiting on this task hears now rather than at its callback's next check.
       if (result)
         await bestEffort("prompt task callback", promptTaskCallback(executorDeps, input.taskId));
+      if (result) {
+        const workflowNode = await executorDeps.prisma.workflowNodeRun.findFirst({
+          where: { agentRunId: input.runId, status: "WAITING" },
+          select: { workflowRunId: true },
+        });
+        if (workflowNode)
+          await bestEffort(
+            "resume workflow after agent task",
+            executorDeps.jobs.enqueue(workflowContinuationJob(workflowNode.workflowRunId)),
+          );
+        if (workflowNode && executorDeps.continueWorkflow)
+          void bestEffort(
+            "continue workflow after agent task",
+            executorDeps.continueWorkflow(workflowNode.workflowRunId),
+          );
+      }
       return result;
     },
   };

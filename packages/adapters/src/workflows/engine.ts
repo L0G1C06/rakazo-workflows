@@ -1,4 +1,4 @@
-import type { BackgroundJob, JobPublisher } from "@rakazo/adapter-kit";
+import type { JobPublisher } from "@rakazo/adapter-kit";
 import type { WorkflowDefinition, WorkflowNode } from "@rakazo/contracts";
 import {
   WorkflowDefinitionSchema,
@@ -23,6 +23,8 @@ import {
   withLease,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { agentReference, createRakazoAgentExecutors } from "./agent-executor.js";
+import type { AgentGateway } from "./agent-gateway.js";
 import { availableNodes, nodeRunInput, TERMINAL_NODE_STATES } from "./engine-dag.js";
 import {
   attemptHistory,
@@ -34,6 +36,7 @@ import {
   withAttempt,
 } from "./engine-data.js";
 import { executeWorkflowHttpRequest } from "./http-request.js";
+import { workflowContinuationJob } from "./jobs.js";
 
 const RUN_LEASE_MS = 45_000;
 const RUN_BACKUP_MARGIN_MS = 15_000;
@@ -50,16 +53,6 @@ type WorkflowEngine = {
   cancel(runId: string): void;
   stop(): Promise<void>;
 };
-
-function workflowJob(runId: string, availableAt: Date): BackgroundJob {
-  return {
-    name: "workflow.continue",
-    payload: { runId },
-    availableAt,
-    replaceKey: `workflow:${runId}`,
-    maxAttempts: 25,
-  };
-}
 
 function timeoutForNode(node: WorkflowNode): number {
   const seconds =
@@ -81,6 +74,7 @@ export function createWorkflowEngine(deps: {
   jobs: JobPublisher;
   events?: Pick<ThreadEvents, "publishSpaceChange">;
   executors?: WorkflowExecutorOverrides;
+  agentGateway?: AgentGateway;
 }): WorkflowEngine {
   const active = new Map<string, { controller: AbortController; promise: Promise<void> }>();
   let stopping = false;
@@ -167,7 +161,7 @@ export function createWorkflowEngine(deps: {
                 : new Date(expiresAt.getTime() + RUN_BACKUP_MARGIN_MS);
             await deps.prisma.$transaction(async (tx) => {
               await assertLeaseHeld(tx, heldLease!);
-              await deps.jobs.enqueueIn(tx, workflowJob(runId, backupAt));
+              await deps.jobs.enqueueIn(tx, workflowContinuationJob(runId, backupAt));
             });
             return true;
           },
@@ -205,7 +199,7 @@ export function createWorkflowEngine(deps: {
                   where: { id: runId, spaceId: tenant.spaceId, status: "RUNNING" },
                   data: { wakeAt },
                 });
-                await deps.jobs.enqueueIn(tx, workflowJob(runId, wakeAt));
+                await deps.jobs.enqueueIn(tx, workflowContinuationJob(runId, wakeAt));
               });
             } else throw error;
           } finally {
@@ -226,7 +220,7 @@ export function createWorkflowEngine(deps: {
             where: { id: runId, spaceId: tenant.spaceId, status: "RUNNING" },
             data: { wakeAt },
           });
-          await deps.jobs.enqueueIn(tx, workflowJob(runId, wakeAt));
+          await deps.jobs.enqueueIn(tx, workflowContinuationJob(runId, wakeAt));
         });
       }
       throw error;
@@ -249,10 +243,26 @@ export function createWorkflowEngine(deps: {
         include: { version: true, nodeRuns: true },
       });
       if (!run || TERMINAL_RUN_STATES.has(run.status)) return null;
-      if (run.wakeAt && run.wakeAt > new Date()) return null;
 
+      // Completion signals can arrive before the timeout or wait deadline. Recheck the
+      // scheduler now; unfinished waits will persist their next deadline again below.
       const interrupted = run.nodeRuns.find((nodeRun) => nodeRun.status === "RUNNING");
       if (interrupted) {
+        if (interrupted.nodeType.startsWith("agent.") && deps.agentGateway) {
+          assertWorkflowNodeTransition("RUNNING", "READY");
+          await tx.workflowNodeRun.update({
+            where: { id: interrupted.id },
+            data: { status: "READY", agentRunId: null, agentTaskId: null, wakeAt: null },
+          });
+          await updateRunEvent(tx, {
+            runId,
+            spaceId: tenant.spaceId,
+            type: "node.recovered",
+            nodeId: interrupted.nodeId,
+            data: { idempotency: "rakazo-thread-message-nonce" },
+          });
+          return "recover-agent" as const;
+        }
         const failure =
           "Execution was interrupted while this node was running; its external side effect may have happened.";
         const now = new Date();
@@ -411,9 +421,12 @@ export function createWorkflowEngine(deps: {
           runId: run.id,
           version: run.workflowVersion,
           triggerSource: run.triggerSource,
+          spaceId: tenant.spaceId,
+          userId: tenant.userId,
         },
       };
     });
+    if (claimed === "recover-agent") return runUnderLease(runId, tenant, lease, runSignal);
     if (!claimed) return;
     await notify(claimed.spaceId);
     try {
@@ -461,7 +474,13 @@ export function createWorkflowEngine(deps: {
     await deps.prisma.$transaction(async (tx) => {
       await assertLeaseHeld(tx, lease);
       const due = await tx.workflowNodeRun.findMany({
-        where: { workflowRunId: runId, spaceId, status: "WAITING", wakeAt: { lte: now } },
+        where: {
+          workflowRunId: runId,
+          spaceId,
+          nodeType: "logic.wait",
+          status: "WAITING",
+          wakeAt: { lte: now },
+        },
       });
       for (const nodeRun of due) {
         assertWorkflowNodeTransition(nodeRun.status, "COMPLETED");
@@ -495,18 +514,156 @@ export function createWorkflowEngine(deps: {
     });
   }
 
+  async function resumeAgentNodes(
+    runId: string,
+    spaceId: string,
+    lease: HeldLease,
+    definition: WorkflowDefinition,
+    workflow: { userId: string },
+  ) {
+    if (!deps.agentGateway) return;
+    const waiting = await deps.prisma.workflowNodeRun.findMany({
+      where: { workflowRunId: runId, spaceId, status: "WAITING", agentRunId: { not: null } },
+    });
+    for (const nodeRun of waiting) {
+      const node = definition.nodes.find(({ id }) => id === nodeRun.nodeId);
+      const reference = agentReference(nodeRun.output);
+      if (!node || !reference) continue;
+      const history = attemptHistory(nodeRun.history, nodeRun.id);
+      const attempt = history.at(-1);
+      const deadline = attempt
+        ? Date.parse(attempt.startedAt) + timeoutForNode(node)
+        : (nodeRun.wakeAt?.getTime() ?? Date.now());
+      const timedOut = Date.now() >= deadline;
+      if (timedOut) await deps.agentGateway.cancel(reference, workflow.userId);
+      const result = timedOut
+        ? null
+        : await deps.agentGateway.get(
+            reference,
+            workflow.userId,
+            node.type === "agent.rakazo" ||
+              node.type === "agent.rakazo_chief" ||
+              node.type === "agent.specialized_bot"
+              ? node.config.responseFormat
+              : "text",
+          );
+      if (result && ["QUEUED", "RUNNING", "WAITING_INPUT"].includes(result.status)) {
+        const oldStatus =
+          nodeRun.output && typeof nodeRun.output === "object"
+            ? (nodeRun.output as Record<string, unknown>).status
+            : undefined;
+        if (oldStatus !== result.status) {
+          const output = ensureJsonObject(result, "Agent execution output");
+          await deps.prisma.$transaction(async (tx) => {
+            await assertLeaseHeld(tx, lease);
+            await tx.workflowNodeRun.update({
+              where: { id: nodeRun.id },
+              data: {
+                output: output as Prisma.InputJsonValue,
+                history: attempt ? withAttempt(history, attempt.attempt, { output }) : history,
+              },
+            });
+            await updateRunEvent(tx, {
+              runId,
+              spaceId,
+              type: "node.agent_status",
+              nodeId: nodeRun.nodeId,
+              data: { status: result.status, taskId: reference.taskId, agentId: reference.agentId },
+            });
+          });
+        }
+        continue;
+      }
+
+      const failed = timedOut || result?.status !== "COMPLETED" || Boolean(result.error);
+      const error = timedOut
+        ? "Rakazo agent task exceeded its timeout"
+        : (result?.error?.message ??
+          (result?.status === "CANCELLED" ? "Rakazo agent task was cancelled" : undefined));
+      const now = new Date();
+      const durationMs = attempt ? now.getTime() - Date.parse(attempt.startedAt) : 0;
+      const retryable = timedOut || Boolean(result?.error?.retryable);
+      const retry =
+        failed && retryable && Boolean(attempt) && attempt!.attempt < maxAttemptsForNode(node);
+      const retryAt = retry ? new Date(now.getTime() + retryDelayForNode(node)) : undefined;
+      const status = failed ? (retry ? "READY" : "FAILED") : "COMPLETED";
+      const output = result ? ensureJsonObject(result, "Agent execution output") : nodeRun.output;
+      await deps.prisma.$transaction(async (tx) => {
+        await assertLeaseHeld(tx, lease);
+        assertWorkflowNodeTransition("WAITING", status);
+        await tx.workflowNodeRun.update({
+          where: { id: nodeRun.id },
+          data: {
+            status,
+            ...(output ? { output: output as Prisma.InputJsonValue } : {}),
+            activePorts:
+              status === "COMPLETED" ? workflowNodePorts(node).outputs.map(({ id }) => id) : [],
+            agentRunId: retry ? null : nodeRun.agentRunId,
+            agentTaskId: retry ? null : nodeRun.agentTaskId,
+            error: failed ? (error ?? "Rakazo agent task failed") : null,
+            completedAt: retry ? null : now,
+            durationMs: retry ? null : durationMs,
+            wakeAt: retryAt ?? null,
+            ...(attempt
+              ? {
+                  history: withAttempt(history, attempt.attempt, {
+                    status: failed ? "FAILED" : "COMPLETED",
+                    ...(output ? { output } : {}),
+                    ...(failed ? { error: error ?? "Rakazo agent task failed" } : { error: null }),
+                    logs: failed
+                      ? [{ level: "error", message: error ?? "Rakazo agent task failed" }]
+                      : [{ level: "info", message: "Rakazo agent task completed" }],
+                    completedAt: now.toISOString(),
+                    durationMs,
+                  }),
+                }
+              : {}),
+          },
+        });
+        await updateRunEvent(tx, {
+          runId,
+          spaceId,
+          type: retry ? "node.retry_scheduled" : failed ? "node.failed" : "node.completed",
+          nodeId: nodeRun.nodeId,
+          data: {
+            ...(failed ? { error: error ?? "Rakazo agent task failed" } : {}),
+            ...(retryAt ? { retryAt: retryAt.toISOString() } : {}),
+            taskId: reference.taskId,
+            agentId: reference.agentId,
+          },
+        });
+        if (retryAt) {
+          await tx.workflowRun.updateMany({
+            where: { id: runId, spaceId },
+            data: { wakeAt: retryAt },
+          });
+          await deps.jobs.enqueueIn(tx, workflowContinuationJob(runId, retryAt));
+        }
+      });
+      await notify(spaceId);
+    }
+  }
+
   async function runScheduler(
     runId: string,
     spaceId: string,
     lease: HeldLease,
     definition: WorkflowDefinition,
     runInput: Record<string, unknown>,
-    workflow: { id: string; runId: string; version: number; triggerSource: string },
+    workflow: {
+      id: string;
+      runId: string;
+      version: number;
+      triggerSource: string;
+      spaceId: string;
+      userId: string;
+    },
     signal: AbortSignal,
   ) {
     const nodes = new Map(definition.nodes.map((node) => [node.id, node]));
     const registry = createWorkflowNodeExecutorRegistry({
       "executor.http_request": (context) => executeWorkflowHttpRequest(context),
+      ...(deps.agentGateway ? createRakazoAgentExecutors(deps.agentGateway) : {}),
       ...deps.executors,
     });
     while (!signal.aborted) {
@@ -517,7 +674,12 @@ export function createWorkflowEngine(deps: {
         return;
       }
       await completeDueWaits(runId, spaceId, lease);
+      await resumeAgentNodes(runId, spaceId, lease, definition, workflow);
       const state = (await loadState(runId, spaceId))!;
+      if (state.nodeRuns.some((nodeRun) => nodeRun.status === "FAILED")) {
+        await settleRun(runId, spaceId, lease, "FAILED", "One or more workflow nodes failed");
+        return;
+      }
       const candidates = availableNodes(definition, state.nodeRuns, new Date());
       await markSkipped(runId, spaceId, lease, candidates.skipped);
       if (candidates.ready.length) {
@@ -577,7 +739,7 @@ export function createWorkflowEngine(deps: {
             where: { id: runId, spaceId },
             data: { wakeAt },
           });
-          await deps.jobs.enqueueIn(tx, workflowJob(runId, wakeAt));
+          await deps.jobs.enqueueIn(tx, workflowContinuationJob(runId, wakeAt));
         });
         return;
       }
@@ -604,9 +766,18 @@ export function createWorkflowEngine(deps: {
       output: Record<string, unknown>;
       activePorts?: string[];
       waitUntil?: Date;
+      agentRunId?: string;
+      agentTaskId?: string;
       logs?: { level: "info" | "warning" | "error"; message: string }[];
     }>,
-    workflow: { id: string; runId: string; version: number; triggerSource: string },
+    workflow: {
+      id: string;
+      runId: string;
+      version: number;
+      triggerSource: string;
+      spaceId: string;
+      userId: string;
+    },
     runSignal: AbortSignal,
   ): Promise<"completed" | "waiting" | "retry" | "failed"> {
     if (runSignal.aborted) return "failed";
@@ -650,22 +821,28 @@ export function createWorkflowEngine(deps: {
       if (!current || !["PENDING", "READY"].includes(current.status)) return null;
       assertWorkflowNodeTransition(current.status, "RUNNING");
       const history = attemptHistory(current.history, current.id);
-      const attempt = history.length + 1;
+      const interruptedAgentAttempt =
+        node.type.startsWith("agent.") && history.at(-1)?.status === "RUNNING"
+          ? history.at(-1)
+          : undefined;
+      const attempt = interruptedAgentAttempt?.attempt ?? history.length + 1;
       const now = new Date();
-      const newHistory = WorkflowNodeExecutionSchema.shape.attemptRecords.parse([
-        ...history,
-        {
-          attempt,
-          status: "RUNNING" as const,
-          input,
-          output: null,
-          error: null,
-          logs: [],
-          startedAt: now.toISOString(),
-          completedAt: null,
-          durationMs: null,
-        },
-      ]);
+      const attemptRecord = {
+        attempt,
+        status: "RUNNING" as const,
+        input,
+        output: null,
+        error: null,
+        logs: [],
+        startedAt: now.toISOString(),
+        completedAt: null,
+        durationMs: null,
+      };
+      const newHistory = WorkflowNodeExecutionSchema.shape.attemptRecords.parse(
+        interruptedAgentAttempt
+          ? history.map((record) => (record.attempt === attempt ? attemptRecord : record))
+          : [...history, attemptRecord],
+      );
       await tx.workflowNodeRun.update({
         where: { id: current.id },
         data: {
@@ -719,6 +896,7 @@ export function createWorkflowEngine(deps: {
         variables: executionVariables(runInput),
         predecessorOutputs: prepared.predecessorOutputs,
         workflow,
+        attempt: start.attempt,
         signal,
       });
       const result = await Promise.race([execution, timeout, aborted]);
@@ -737,6 +915,8 @@ export function createWorkflowEngine(deps: {
               output: output as Prisma.InputJsonValue,
               activePorts,
               wakeAt: result.waitUntil,
+              ...(result.agentRunId ? { agentRunId: result.agentRunId } : {}),
+              ...(result.agentTaskId ? { agentTaskId: result.agentTaskId } : {}),
               history: withAttempt(start.history, start.attempt, {
                 status: "WAITING",
                 output,
@@ -763,7 +943,7 @@ export function createWorkflowEngine(deps: {
             nodeId: node.id,
             data: { resumeAt: result.waitUntil.toISOString() },
           });
-          await deps.jobs.enqueueIn(tx, workflowJob(runId, wakeAt));
+          await deps.jobs.enqueueIn(tx, workflowContinuationJob(runId, wakeAt));
           return;
         }
         assertWorkflowNodeTransition("RUNNING", "COMPLETED");
@@ -851,7 +1031,7 @@ export function createWorkflowEngine(deps: {
             where: { id: runId, spaceId },
             data: { wakeAt },
           });
-          await deps.jobs.enqueueIn(tx, workflowJob(runId, wakeAt));
+          await deps.jobs.enqueueIn(tx, workflowContinuationJob(runId, wakeAt));
         }
       });
       return cancelling ? "failed" : retryable ? "retry" : "failed";
@@ -869,6 +1049,40 @@ export function createWorkflowEngine(deps: {
     error: string | null,
     output: Record<string, unknown> = {},
   ) {
+    if (status !== "COMPLETED" && deps.agentGateway) {
+      const owner = await deps.prisma.workflowRun.findFirst({
+        where: { id: runId, spaceId },
+        select: { triggeredByUserId: true },
+      });
+      const waitingAgents = await deps.prisma.workflowNodeRun.findMany({
+        where: {
+          workflowRunId: runId,
+          spaceId,
+          nodeType: { startsWith: "agent." },
+          status: { in: ["WAITING", "RUNNING"] },
+        },
+      });
+      for (const nodeRun of waitingAgents) {
+        const reference = agentReference(nodeRun.output);
+        if (!owner) continue;
+        if (reference)
+          await deps.agentGateway.cancel(reference, owner.triggeredByUserId).catch(() => false);
+        else if (nodeRun.status === "RUNNING") {
+          const history = attemptHistory(nodeRun.history, nodeRun.id);
+          const attempt = history.at(-1)?.attempt;
+          if (attempt)
+            await deps.agentGateway
+              .cancelAttempt({
+                spaceId,
+                userId: owner.triggeredByUserId,
+                workflowRunId: runId,
+                nodeId: nodeRun.nodeId,
+                attempt,
+              })
+              .catch(() => false);
+        }
+      }
+    }
     await deps.prisma.$transaction(async (tx) => {
       await assertLeaseHeld(tx, lease);
       const now = new Date();

@@ -2216,6 +2216,9 @@ model WorkflowNodeRun {
   workflowRun   WorkflowRun @relation(fields: [workflowRunId, spaceId], references: [id, spaceId], onDelete: Cascade)
   nodeId        String
   nodeType      String
+  /// Rakazo runtime correlation. Scalar-only by design so agent task retention stays independent.
+  agentRunId    String?     @unique
+  agentTaskId   String?
   status        String      @default("PENDING")
   input         Json        @default("{}")
   output        Json?
@@ -2230,6 +2233,7 @@ model WorkflowNodeRun {
   @@unique([workflowRunId, nodeId])
   @@unique([id, spaceId])
   @@index([spaceId, workflowRunId, status])
+  @@index([spaceId, agentTaskId])
   @@map("workflow_node_runs")
 }
 

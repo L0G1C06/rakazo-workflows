@@ -43,7 +43,7 @@ O app `apps/exact` é uma aplicação Rust alpha; não é necessário para integ
 
 O modelo atual não tem uma entidade `Project` genérica. `Space` é o limite multiusuário e de autorização relacionado a bots, rotinas, runs, secrets e computadores. Workflows deve pertencer a um `spaceId`; não adicionar um segundo escopo paralelo antes de existir um requisito de produto para projetos.
 
-Bots têm `parentBotId` e podem formar hierarquias, mas não há tipo `Chief`, nem constraint que garanta um Chief exclusivo por projeto/Space. Essa premissa ainda não é uma capacidade do código. A primeira integração deve permitir selecionar bots que o ator pode usar e verificar que pertencem ao mesmo Space. Uma regra de Chief por projeto requer evolução explícita do modelo de bots e não deve ser inferida de `parentBotId`.
+Bots têm `parentBotId` e podem formar hierarquias. O Chief é um bot normal criado com `FIRST_BOT_SPAWN_KEY`; contas antigas podem ainda usar o nome legado `Chief`. Não há constraint global garantindo que todo Space tenha um Chief. A integração resolve o Chief visível pelo usuário no Space, sem criar um tipo de runtime ou outra entidade.
 
 ## Organização dos módulos
 
@@ -151,7 +151,7 @@ Um nó de agente referencia um bot existente e seu escopo de Space. O adaptador 
 
 Definir uma interface estreita em `adapter-kit` para a capacidade de invocar agente e aguardar resultado/retomada. A implementação Rakazo fica em `packages/adapters`; providers externos só entram quando uma necessidade concreta existir. O workflow node não provisiona bot, não inventa endpoint e não administra o ciclo de vida de agentes.
 
-O vínculo entre WorkflowRun e Run deve permitir correlacionar logs e resultado sem fazer o histórico do Workflow depender da retenção do chat. Deve ser decidido na Fase 4 se a execução do agente usa conversa dedicada por WorkflowRun ou outra thread existente; não reutilizar silenciosamente a thread humana do bot e misturar contextos.
+O vínculo entre WorkflowNodeRun e Run correlaciona logs e resultado sem fazer o histórico do Workflow depender da retenção do chat. A Fase 4 usa uma thread helper isolada e privada ao usuário do workflow, separada da conversa humana do bot.
 
 ## Studio e compatibilidade do canvas
 

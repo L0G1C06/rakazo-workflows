@@ -14,12 +14,12 @@ const definition = WorkflowDefinitionSchema.parse({
 
 it("accepts only existing, active bot references in the workflow Space", async () => {
   let loaded = false;
-  const availableBotIds = async () => {
+  const availableAgents = async () => {
     loaded = true;
-    return new Set(["bot-in-space"]);
+    return { botIds: new Set(["bot-in-space"]), chiefAvailable: true };
   };
 
-  expect(await workflowAgentReferenceIssues(definition, availableBotIds)).toEqual([
+  expect(await workflowAgentReferenceIssues(definition, availableAgents)).toEqual([
     "An agent reference is missing or unavailable to this Space",
   ]);
   expect(loaded).toBe(true);
@@ -27,9 +27,9 @@ it("accepts only existing, active bot references in the workflow Space", async (
 
 it("does not load bot data for workflows without agent references", async () => {
   let loaded = false;
-  const availableBotIds = async () => {
+  const availableAgents = async () => {
     loaded = true;
-    return new Set<string>();
+    return { botIds: new Set<string>(), chiefAvailable: false };
   };
 
   expect(
@@ -39,7 +39,7 @@ it("does not load bot data for workflows without agent references", async () => 
         nodes: [{ id: "manual", type: "trigger.manual", config: {} }],
         edges: [],
       }),
-      availableBotIds,
+      availableAgents,
     ),
   ).toEqual([]);
   expect(loaded).toBe(false);

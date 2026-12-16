@@ -41,6 +41,7 @@ import {
   createPaymentWalletProvider,
   createPluginMarketplace,
   createPushDelivery,
+  createRakazoAgentGateway,
   createRunReconciler,
   createRunRuntime,
   createRunSandbox,
@@ -320,7 +321,12 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   const runs = inMemoryJobs ? undefined : new RunStarter(realtime, { signal: shutdown.signal });
   const jobs =
     inMemoryJobs ?? new RunJobPublisher(prisma, new GraphileJobPublisher(jobPool!, prisma), runs!);
-  const workflowEngine = createWorkflowEngine({ prisma, jobs, events });
+  const workflowEngine = createWorkflowEngine({
+    prisma,
+    jobs,
+    events,
+    agentGateway: createRakazoAgentGateway({ prisma, jobs, events }),
+  });
   foundation.useJobs(jobs);
   const ticketChanges = createTicketChangeNotifier({
     boardEvents,
@@ -567,6 +573,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       events,
       onTicketChange: ticketChanges,
       email: botEmail,
+      continueWorkflow: workflowEngine.continueRun,
       // Single-process mode answers the job here; otherwise the worker does.
       lifecycleEmail:
         email && lifecycleEmailKinds.length > 0

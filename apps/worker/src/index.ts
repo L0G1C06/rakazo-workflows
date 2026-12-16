@@ -28,6 +28,7 @@ import {
   createPaymentWalletProvider,
   createPostgresReconciliationLeadership,
   createPushDelivery,
+  createRakazoAgentGateway,
   createReservedGraphileJobWorkerHost,
   createRoutineRetryNoticeReconciler,
   createRunReconciler,
@@ -149,7 +150,12 @@ async function main() {
   const runs = new RunStarter(realtime, { signal: shutdown.signal });
   const jobs: JobPublisher & JobQueueOrder =
     inMemoryJobs ?? new RunJobPublisher(prisma, new GraphileJobPublisher(pool, prisma), runs);
-  const workflowEngine = createWorkflowEngine({ prisma, jobs, events });
+  const workflowEngine = createWorkflowEngine({
+    prisma,
+    jobs,
+    events,
+    agentGateway: createRakazoAgentGateway({ prisma, jobs, events }),
+  });
   foundation.useJobs(jobs);
   const connectors = createConnectorRuntime(env, { prisma, secrets, events, jobs });
   const sandbox = await createRunSandbox(sandboxProvider, {

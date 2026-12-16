@@ -7,7 +7,15 @@ export type WorkflowNodeExecutorContext = {
   runInput: Record<string, unknown>;
   variables: Record<string, unknown>;
   predecessorOutputs: ReadonlyMap<string, Record<string, unknown>>;
-  workflow: { id: string; runId: string; version: number; triggerSource: string };
+  workflow: {
+    id: string;
+    runId: string;
+    version: number;
+    triggerSource: string;
+    spaceId?: string;
+    userId?: string;
+  };
+  attempt?: number;
   signal: AbortSignal;
 };
 
@@ -18,6 +26,9 @@ type WorkflowNodeExecutionResult = {
   /** Wait nodes persist this deadline and return control to the durable scheduler. */
   waitUntil?: Date;
   logs?: { level: "info" | "warning" | "error"; message: string }[];
+  /** Rakazo task correlation, persisted beside the output for completion wakeups. */
+  agentRunId?: string;
+  agentTaskId?: string;
 };
 
 type WorkflowNodeExecutor = (

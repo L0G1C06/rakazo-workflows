@@ -10,6 +10,9 @@ const TRIGGER_TYPES = new Set([
 ]);
 const PUBLISHABLE_NODE_TYPES = new Set([
   "trigger.manual",
+  "agent.rakazo",
+  "agent.rakazo_chief",
+  "agent.specialized_bot",
   "executor.http_request",
   "logic.if_else",
   "logic.switch",
@@ -113,7 +116,6 @@ function validateNodeConfiguration(node: WorkflowNode, issues: string[]) {
       if (!node.config.agentId) issues.push("Rakazo Agent needs an agent");
       return;
     case "agent.rakazo_chief":
-      if (!node.config.agentId) issues.push("Rakazo Chief needs a bot");
       return;
     case "agent.specialized_bot":
       if (!node.config.botId) issues.push("Specialized Bot needs a bot");

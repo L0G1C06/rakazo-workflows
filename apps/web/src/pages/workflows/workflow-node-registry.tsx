@@ -120,24 +120,77 @@ export const WORKFLOW_NODE_REGISTRY = {
     category: "AI Agents",
     label: "Rakazo Agent",
     icon: Bot,
-    defaultConfig: {},
-    fields: [{ key: "agentId", control: "bot" }],
+    defaultConfig: {
+      instructions: "",
+      context: "",
+      inputMapping: {},
+      responseFormat: "text",
+    },
+    fields: [
+      { key: "agentId", control: "bot" },
+      { key: "instructions", control: "textarea" },
+      { key: "context", control: "textarea" },
+      { key: "inputMapping", control: "json" },
+      {
+        key: "responseFormat",
+        control: "select",
+        options: [
+          { value: "text", label: "Text" },
+          { value: "json", label: "JSON" },
+        ],
+      },
+    ],
   }),
   "agent.rakazo_chief": defineNode({
     type: "agent.rakazo_chief",
     category: "AI Agents",
     label: "Rakazo Chief",
     icon: UserRoundCheck,
-    defaultConfig: {},
-    fields: [{ key: "agentId", control: "bot" }],
+    defaultConfig: {
+      instructions: "",
+      context: "",
+      inputMapping: {},
+      responseFormat: "text",
+    },
+    fields: [
+      { key: "instructions", control: "textarea" },
+      { key: "context", control: "textarea" },
+      { key: "inputMapping", control: "json" },
+      {
+        key: "responseFormat",
+        control: "select",
+        options: [
+          { value: "text", label: "Text" },
+          { value: "json", label: "JSON" },
+        ],
+      },
+    ],
   }),
   "agent.specialized_bot": defineNode({
     type: "agent.specialized_bot",
     category: "AI Agents",
     label: "Specialized Bot",
     icon: Bot,
-    defaultConfig: {},
-    fields: [{ key: "botId", control: "bot" }],
+    defaultConfig: {
+      instructions: "",
+      context: "",
+      inputMapping: {},
+      responseFormat: "text",
+    },
+    fields: [
+      { key: "botId", control: "bot" },
+      { key: "instructions", control: "textarea" },
+      { key: "context", control: "textarea" },
+      { key: "inputMapping", control: "json" },
+      {
+        key: "responseFormat",
+        control: "select",
+        options: [
+          { value: "text", label: "Text" },
+          { value: "json", label: "JSON" },
+        ],
+      },
+    ],
   }),
   "executor.http_request": defineNode({
     type: "executor.http_request",
@@ -338,9 +391,15 @@ export function getWorkflowNodeFieldLabel(type: WorkflowNodeType, key: string) {
     case "branch":
       return <Trans>Branch</Trans>;
     case "agentId":
-      return type === "agent.rakazo_chief" ? <Trans>Chief bot</Trans> : <Trans>Agent</Trans>;
+      return <Trans>Agent</Trans>;
     case "botId":
-      return <Trans>Bot</Trans>;
+      return <Trans>Specialized bot</Trans>;
+    case "context":
+      return <Trans>Additional context</Trans>;
+    case "inputMapping":
+      return <Trans>Input mapping (JSON)</Trans>;
+    case "responseFormat":
+      return <Trans>Expected response</Trans>;
     case "url":
       return <Trans>URL</Trans>;
     case "headers":
@@ -382,7 +441,11 @@ export function getWorkflowNodeFieldLabel(type: WorkflowNodeType, key: string) {
     case "required":
       return <Trans>Required</Trans>;
     case "instructions":
-      return <Trans>Review instructions</Trans>;
+      return type === "human.review" ? (
+        <Trans>Review instructions</Trans>
+      ) : (
+        <Trans>Instructions</Trans>
+      );
     default:
       return <Trans>Setting</Trans>;
   }

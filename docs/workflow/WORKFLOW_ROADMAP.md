@@ -74,15 +74,17 @@ Critério de saída atendido para os sete executores publicados: execução pers
 
 ### Fase 4 — Integração Rakazo
 
-1. Definir o contrato interno `WorkflowAgentProvider` e implementar apenas o provider Rakazo.
-2. Selecionar bots visíveis e utilizáveis pelo ator no mesmo Space.
-3. Invocar o fluxo interno já existente de criação e execução de `Task`/`Run`; Pi, ferramentas e política de agente seguem sob controle do Rakazo.
-4. Correlacionar WorkflowRun/NodeRun com Run sem depender de mensagem de chat para o histórico do workflow.
-5. Definir se o agente recebe thread dedicada e como contexto/output são transportados, evitando reutilizar contexto humano sem consentimento explícito.
-6. Traduzir falha, cancelamento, pausa e retomada de agente para estado de node sem violar o lifecycle existente.
-7. Não implementar `ExternalAgentProvider` ou `GenericLLMProvider` até haver um caso concreto e contrato de segurança.
+Implementado:
 
-Critério de saída: node de agente executa um bot existente e apresenta resultado real, com autorizações e contexto isolados.
+1. `AgentGateway` define a fronteira provider-neutral; somente `createRakazoAgentGateway` existe. Rakazo Agent, Chief e Specialized Bot usam o mesmo executor, sem duplicar o runtime ou o modelo de bots.
+2. Bots disponíveis são consultados via `createRepos(prisma).listBots(actor)` no Space do usuário. O Chief resolve por `FIRST_BOT_SPAWN_KEY`, usando o nome legado `Chief` apenas quando único. Salvamento/publicação e execução revalidam acesso no backend.
+3. O gateway cria a tarefa pelo contrato interno `ThreadEvents.sendUserMessage`, que persiste mensagem, Task e Run; `JobPublisher` acorda o executor normal do Rakazo.
+4. Cada WorkflowRun/node/tentativa usa uma thread helper privada e separada da conversa humana do bot. O contexto de inputs mascara campos com nomes de credenciais; secrets não são armazenados na definição nem enviados automaticamente.
+5. `WorkflowNodeRun.agentRunId` e `agentTaskId` guardam a correlação. O nonce determinístico recupera a mesma mensagem/Run se houver queda entre criação e persistência da referência. Ao finalizar a tarefa, `createRunExecutor` chama o engine no processo atual e agenda `workflow.continue` como recuperação durável.
+6. A retomada lê estado, mensagem final e delegações do Run real, salva resposta textual ou JSON e aplica timeout/retry. Cancelamento marca o Run/Task do Rakazo como cancelado e cancela seu job, usando o lifecycle existente.
+7. Inspector e biblioteca permitem agente real, instrução, contexto, mapeamento de inputs, formato de resposta, timeout e retries. O painel de execução exibe bot, tarefa, estado, duração, resposta, erro e delegações.
+
+Validação: testes unitários cobrem montagem de inputs e seleção de Chief; o teste PostgreSQL cobre criação/replay idempotente de Task/Run, thread isolada, leitura do resultado, cancelamento e bot inacessível. Esses testes validam a integração persistente com o runtime. A inferência de modelo ao vivo depende de provider e runtime configurados e deve ser distinguida no relatório de validação.
 
 ### Fase 5 — Executors e lógica
 
@@ -171,7 +173,7 @@ Os testes Postgres e `pnpm test:integration` exigem Docker; `pnpm db:migrate` al
 
 1. Inputs de execução são persistidos como JSON comum; definir tratamento cifrado ou referências a credenciais antes de aceitar segredos.
 2. A política de isolamento de sandbox precisa preceder shell/build/deploy (Fase 5).
-3. Thread/contexto de execução de agente deve ser fechado antes do Agent Node (Fase 4).
+3. O Agent Node usa thread helper privada por tentativa para não misturar a conversa humana do bot.
 4. O alcance de Chief exclusivo por projeto precisa ser confirmado como mudança de domínio antes de entrar em contratos ou UI.
 5. Política de retenção, cifragem e limite para outputs/logs deve ser acordada antes de persistir conteúdo arbitrário de execuções.
 6. As capacidades dos triggers GitHub/webhook de `Routine` precisam ser comparadas antes de escolher se Workflows os reutiliza ou apenas chama seus serviços.

@@ -535,6 +535,9 @@ function updateExecution(
 function isWorkflowNodeExecutable(type: WorkflowNodeType) {
   return new Set([
     "trigger.manual",
+    "agent.rakazo",
+    "agent.rakazo_chief",
+    "agent.specialized_bot",
     "executor.http_request",
     "logic.if_else",
     "logic.switch",
@@ -545,11 +548,7 @@ function isWorkflowNodeExecutable(type: WorkflowNodeType) {
 }
 
 function isBotNode(node: WorkflowNode) {
-  return (
-    node.type === "agent.rakazo" ||
-    node.type === "agent.rakazo_chief" ||
-    node.type === "agent.specialized_bot"
-  );
+  return node.type === "agent.rakazo" || node.type === "agent.specialized_bot";
 }
 
 function workflowPortLabel(label: string, t: (message: TemplateStringsArray) => string) {

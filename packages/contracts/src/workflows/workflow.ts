@@ -46,9 +46,23 @@ const GitEventTriggerConfigSchema = z
     branch: z.string().max(200).default(""),
   })
   .strict();
-const RakazoAgentConfigSchema = z.object({ agentId: Id.optional() }).strict();
-const RakazoChiefConfigSchema = z.object({ agentId: Id.optional() }).strict();
-const SpecializedBotConfigSchema = z.object({ botId: Id.optional() }).strict();
+const AgentResponseFormatSchema = z.enum(["text", "json"]).default("text");
+const AgentContextConfigSchema = {
+  instructions: z.string().max(16_000).default(""),
+  context: z.string().max(16_000).default(""),
+  inputMapping: z.record(z.string().min(1).max(100), z.string().max(2_000)).default({}),
+  responseFormat: AgentResponseFormatSchema,
+};
+const RakazoAgentConfigSchema = z
+  .object({ ...AgentContextConfigSchema, agentId: Id.optional() })
+  .strict();
+// `agentId` remains accepted for drafts created before Chief was resolved by Space.
+const RakazoChiefConfigSchema = z
+  .object({ ...AgentContextConfigSchema, agentId: Id.optional() })
+  .strict();
+const SpecializedBotConfigSchema = z
+  .object({ ...AgentContextConfigSchema, botId: Id.optional() })
+  .strict();
 const HttpRequestConfigSchema = z
   .object({
     method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).default("GET"),
@@ -130,6 +144,59 @@ const WorkflowNodeConfigSchemas = {
   "human.user_input": UserInputConfigSchema,
   "human.review": ReviewConfigSchema,
 } as const;
+
+export const AgentExecutionStatusSchema = z.enum([
+  "QUEUED",
+  "RUNNING",
+  "WAITING_INPUT",
+  "COMPLETED",
+  "FAILED",
+  "CANCELLED",
+  "TIMED_OUT",
+]);
+export type AgentExecutionStatus = z.infer<typeof AgentExecutionStatusSchema>;
+
+export const AgentTaskReferenceSchema = z.object({
+  spaceId: Id,
+  workflowRunId: Id,
+  nodeId: Id,
+  agentId: Id,
+  taskId: Id,
+  runId: Id,
+});
+export type AgentTaskReference = z.infer<typeof AgentTaskReferenceSchema>;
+
+export const AgentExecutionInputSchema = z.object({
+  ...AgentTaskReferenceSchema.omit({ taskId: true, runId: true, agentId: true }).shape,
+  userId: Id,
+  kind: z.enum(["agent", "chief"]),
+  agentId: Id.optional(),
+  attempt: z.number().int().min(1).max(5),
+  instructions: z.string().max(16_000),
+  context: z.string().max(16_000),
+  inputs: z.record(z.string(), z.json()),
+  responseFormat: AgentResponseFormatSchema,
+});
+export type AgentExecutionInput = z.infer<typeof AgentExecutionInputSchema>;
+
+export const AgentExecutionErrorSchema = z.object({
+  code: z.string().min(1).max(100),
+  message: z.string().max(2_000),
+  retryable: z.boolean(),
+});
+export type AgentExecutionError = z.infer<typeof AgentExecutionErrorSchema>;
+
+export const AgentExecutionOutputSchema = z.object({
+  reference: AgentTaskReferenceSchema,
+  agentName: z.string().max(120),
+  status: AgentExecutionStatusSchema,
+  responseText: z.string().max(128_000).optional(),
+  structuredResponse: z.json().optional(),
+  durationMs: z.number().int().min(0).nullable(),
+  delegations: z.array(z.object({ runId: Id, agentId: Id, status: z.string().max(50) })).max(100),
+  error: AgentExecutionErrorSchema.optional(),
+});
+export type AgentExecutionOutput = z.infer<typeof AgentExecutionOutputSchema>;
 
 export type WorkflowNodeConfigMap = {
   [K in WorkflowNodeType]: z.infer<(typeof WorkflowNodeConfigSchemas)[K]>;
