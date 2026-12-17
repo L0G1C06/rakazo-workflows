@@ -242,6 +242,15 @@ describe("directory", () => {
     expect(directory).toContain("not each step");
   });
 
+  it("routes workflow requests by exact agent id and limits automatic selection", () => {
+    const directory = renderBotDirectory(bots, [], true) ?? "";
+    expect(directory).toContain("If the user names an agent, use only that agent");
+    expect(directory).toContain("smallest set whose descriptions fit");
+    expect(directory).toContain("distinct contributions");
+    expect(directory).toContain("agent_id");
+    expect(directory).toContain("Do not use message_bot");
+  });
+
   it.each([
     { available: [], expected: [] },
     { available: ["message_bot"], expected: ["message_bot"] },

@@ -7,6 +7,10 @@ export type WorkflowNodeExecutorContext = {
   runInput: Record<string, unknown>;
   variables: Record<string, unknown>;
   predecessorOutputs: ReadonlyMap<string, Record<string, unknown>>;
+  /** Metadata for completed ancestor outputs. Older executor callers may omit it. */
+  predecessorNodes?: ReadonlyMap<string, Pick<WorkflowNode, "id" | "name" | "type">>;
+  /** The trigger that supplied runInput, when known by the engine. */
+  triggerNode?: Pick<WorkflowNode, "id" | "name" | "type">;
   workflow: {
     id: string;
     runId: string;

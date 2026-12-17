@@ -698,6 +698,9 @@ it("filters nodes by category and edits type-specific and Space-visible bot sett
   await fill("Path", "/hooks/release");
   await click("Rakazo Agent");
   await chooseOption("Agent", "Atlas");
+  expect(container.textContent).not.toContain("Input mapping (JSON)");
+  await click("Rakazo Chief");
+  expect(container.textContent).not.toContain("Input mapping (JSON)");
   await click("Save");
   await settle();
 
@@ -710,7 +713,7 @@ it("filters nodes by category and edits type-specific and Space-visible bot sett
       }),
       expect.objectContaining({
         type: "agent.rakazo",
-        config: { agentId: "agent-one" },
+        config: expect.objectContaining({ agentId: "agent-one" }),
       }),
     ]),
   );

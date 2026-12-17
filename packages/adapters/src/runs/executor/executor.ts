@@ -9,6 +9,7 @@ import { createPaidServiceProvider } from "../../payments/paid-services-factory.
 import { promptTaskCallback } from "../../tasks/task-callbacks.js";
 import { createWebProvider } from "../../web/web-provider-factory.js";
 import { workflowContinuationJob } from "../../workflows/jobs.js";
+import { workflowAgentRunForResult } from "../../workflows/workflow-agent-wake.js";
 import { assembleRunTurn } from "../assembly/run-assembly.js";
 import {
   notifyRoutineRetryAttemptsExhausted,
@@ -63,10 +64,22 @@ export function createRunExecutor(executorDeps: ExecutorDeps) {
       if (result)
         await bestEffort("prompt task callback", promptTaskCallback(executorDeps, input.taskId));
       if (result) {
-        const workflowNode = await executorDeps.prisma.workflowNodeRun.findFirst({
-          where: { agentRunId: input.runId, status: "WAITING" },
+        let workflowNode = await executorDeps.prisma.workflowNodeRun.findFirst({
+          where: { agentRunId: input.runId, spaceId: input.spaceId, status: "WAITING" },
           select: { workflowRunId: true },
         });
+        if (!workflowNode) {
+          const rootAgentRunId = await workflowAgentRunForResult(
+            executorDeps.prisma,
+            input.spaceId,
+            input.runId,
+          );
+          if (rootAgentRunId)
+            workflowNode = await executorDeps.prisma.workflowNodeRun.findFirst({
+              where: { agentRunId: rootAgentRunId, spaceId: input.spaceId, status: "WAITING" },
+              select: { workflowRunId: true },
+            });
+        }
         if (workflowNode)
           await bestEffort(
             "resume workflow after agent task",

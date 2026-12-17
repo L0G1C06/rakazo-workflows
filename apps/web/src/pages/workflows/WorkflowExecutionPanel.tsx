@@ -213,9 +213,24 @@ function AgentTaskDetails({ output }: { output: unknown }) {
           <Trans>Task status: {data.status}</Trans>
         </p>
       ) : null}
+      {data.error && typeof data.error === "object" ? (
+        <p className="text-destructive">
+          {String((data.error as Record<string, unknown>).message ?? "Task failed")}
+        </p>
+      ) : null}
       {typeof reference?.taskId === "string" ? (
         <p className="break-all text-muted-foreground">
           <Trans>Task ID: {reference.taskId}</Trans>
+        </p>
+      ) : null}
+      {typeof reference?.workflowRunId === "string" ? (
+        <p className="break-all text-muted-foreground">
+          <Trans>Workflow run ID: {reference.workflowRunId}</Trans>
+        </p>
+      ) : null}
+      {typeof reference?.nodeId === "string" ? (
+        <p className="break-all text-muted-foreground">
+          <Trans>Workflow node ID: {reference.nodeId}</Trans>
         </p>
       ) : null}
       {typeof data.durationMs === "number" ? (
@@ -232,13 +247,63 @@ function AgentTaskDetails({ output }: { output: unknown }) {
       ) : null}
       {delegations.length ? (
         <Disclosure
-          summary={t`Delegated tasks (${delegations.length})`}
+          summary={t`Agent delegations (${delegations.length})`}
           summaryClassName="font-medium"
         >
-          <pre className="mt-2 max-h-32 overflow-auto text-caption">
-            {JSON.stringify(delegations, null, 2)}
-          </pre>
+          <ol className="mt-2 max-h-80 space-y-3 overflow-auto">
+            {delegations.map((value, index) => {
+              if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+              const delegation = value as Record<string, unknown>;
+              return (
+                <li key={String(delegation.runId ?? index)} className="border-t border-border pt-2">
+                  <p className="font-medium">
+                    {typeof delegation.agentName === "string"
+                      ? delegation.agentName
+                      : String(delegation.agentId ?? "Agent")}
+                    {typeof delegation.status === "string" ? ` · ${delegation.status}` : ""}
+                  </p>
+                  {typeof delegation.taskId === "string" ? (
+                    <p className="break-all text-muted-foreground">
+                      <Trans>Task ID: {delegation.taskId}</Trans>
+                    </p>
+                  ) : null}
+                  {typeof delegation.runId === "string" ? (
+                    <p className="break-all text-muted-foreground">
+                      <Trans>Run ID: {delegation.runId}</Trans>
+                    </p>
+                  ) : null}
+                  {typeof delegation.task === "string" ? (
+                    <p className="mt-1 whitespace-pre-wrap">{delegation.task}</p>
+                  ) : null}
+                  {typeof delegation.durationMs === "number" ? (
+                    <p className="text-muted-foreground">
+                      <Trans>Agent duration: {formatDuration(delegation.durationMs)}</Trans>
+                    </p>
+                  ) : null}
+                  {typeof delegation.responseText === "string" && delegation.responseText ? (
+                    <Disclosure summary={t`Agent response`} summaryClassName="mt-1 font-medium">
+                      <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap text-caption">
+                        {delegation.responseText}
+                      </pre>
+                    </Disclosure>
+                  ) : null}
+                  {delegation.error && typeof delegation.error === "object" ? (
+                    <p className="mt-1 text-destructive">
+                      {String(
+                        (delegation.error as Record<string, unknown>).message ?? "Task failed",
+                      )}
+                    </p>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ol>
         </Disclosure>
+      ) : null}
+      {typeof data.consolidatedRunId === "string" ? (
+        <p className="break-all text-muted-foreground">
+          <Trans>Consolidation run ID: {data.consolidatedRunId}</Trans>
+        </p>
       ) : null}
     </section>
   );

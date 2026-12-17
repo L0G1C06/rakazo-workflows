@@ -37,6 +37,7 @@ export function formatBotRosterLines(bots: readonly BotAddress[]): string[] {
 export function renderBotDirectory(
   bots: readonly BotAddress[],
   tools: readonly { name: string }[] = [],
+  workflowRouting = false,
 ): string | undefined {
   if (bots.length === 0) return undefined;
   const canMessage = tools.some(({ name }) => name === "message_bot");
@@ -47,7 +48,11 @@ export function renderBotDirectory(
     ...formatBotRosterLines(bots),
     "</teammate_directory>",
   ];
-  if (canMessage) {
+  if (workflowRouting) {
+    lines.push(
+      "For this Rakazo Workflow, delegate work to a listed teammate with run_subagent and that teammate's exact id as agent_id. If the user names an agent, use only that agent. For an unassigned request, select the smallest set whose descriptions fit; use multiple agents only for distinct contributions. Give each agent only its focused task and the context it needs. Do not use message_bot for workflow delegation. Wait for every delegated result and combine the actual responses before answering.",
+    );
+  } else if (canMessage) {
     const work = canSchedule ? "recurring or computer-heavy" : "computer-heavy";
     const route = canSchedule
       ? "message_bot, or create_child_routine for a schedule"

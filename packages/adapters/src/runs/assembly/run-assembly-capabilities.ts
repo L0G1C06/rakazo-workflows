@@ -19,6 +19,8 @@ import {
   mayCreateBots,
   PrivateChatComputerOffError,
   parseComputerMode,
+  safeIsSpaceOwner,
+  visibleBotWhere,
 } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { createApprovedEffectReplayQueue } from "../../approvals/approval-effect.js";
@@ -798,6 +800,7 @@ export async function selectRunTools(
           where: {
             spaceId: run.spaceId,
             archivedAt: null,
+            AND: [visibleBotWhere(run.userId, await safeIsSpaceOwner(deps.prisma, run))],
             id: { not: bot.id },
             thread: { isNot: null },
           },
@@ -873,9 +876,14 @@ export async function selectRunTools(
       emailInbox,
       emailClaimable: Boolean(deps.inboundEmailDomain) && !emailName && run.userId === bot.userId,
       emailSend: Boolean(deps.email),
-    }).filter(
-      (tool) => tool.name !== "run_subagent" || backgroundHelpersAllowed({ trigger: run.trigger }),
-    ),
+    })
+      .filter(
+        (tool) => !conversationThread.id.startsWith("workflow:") || tool.name !== "message_bot",
+      )
+      .filter(
+        (tool) =>
+          tool.name !== "run_subagent" || backgroundHelpersAllowed({ trigger: run.trigger }),
+      ),
     // Cross-owner agent connections only exist for chat-linked bots. The chat link is its
     // creator's, and a connected agent's messages run as them, so only their runs may
     // open, approve or use one.

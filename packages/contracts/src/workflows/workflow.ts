@@ -186,14 +186,48 @@ export const AgentExecutionErrorSchema = z.object({
 });
 export type AgentExecutionError = z.infer<typeof AgentExecutionErrorSchema>;
 
+const AgentResponseTextSchema = z.preprocess(
+  (value) =>
+    Array.isArray(value)
+      ? value
+          .flatMap((block) =>
+            block &&
+            typeof block === "object" &&
+            "kind" in block &&
+            block.kind === "text" &&
+            "text" in block &&
+            typeof block.text === "string"
+              ? [block.text]
+              : [],
+          )
+          .join("\n")
+      : value,
+  z.string().max(128_000),
+);
+
 export const AgentExecutionOutputSchema = z.object({
   reference: AgentTaskReferenceSchema,
+  consolidatedRunId: Id.optional(),
   agentName: z.string().max(120),
   status: AgentExecutionStatusSchema,
-  responseText: z.string().max(128_000).optional(),
+  responseText: AgentResponseTextSchema.optional(),
   structuredResponse: z.json().optional(),
   durationMs: z.number().int().min(0).nullable(),
-  delegations: z.array(z.object({ runId: Id, agentId: Id, status: z.string().max(50) })).max(100),
+  delegations: z
+    .array(
+      z.object({
+        runId: Id,
+        agentId: Id,
+        status: z.string().max(50),
+        taskId: Id.optional(),
+        agentName: z.string().max(120).optional(),
+        task: z.string().max(2_000).optional(),
+        responseText: AgentResponseTextSchema.optional(),
+        durationMs: z.number().int().nonnegative().nullable().optional(),
+        error: AgentExecutionErrorSchema.optional(),
+      }),
+    )
+    .max(100),
   error: AgentExecutionErrorSchema.optional(),
 });
 export type AgentExecutionOutput = z.infer<typeof AgentExecutionOutputSchema>;

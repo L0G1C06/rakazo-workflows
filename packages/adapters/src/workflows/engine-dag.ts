@@ -13,6 +13,37 @@ function connectedPortIsActive(
   return active.includes(edge.sourcePort ?? "out");
 }
 
+function agentId(node: WorkflowNode): string | undefined {
+  if (node.type === "agent.rakazo") return node.config.agentId;
+  if (node.type === "agent.specialized_bot") return node.config.botId;
+  return undefined;
+}
+
+function edgeIsActive(
+  edge: WorkflowDefinition["edges"][number],
+  source: WorkflowNode | undefined,
+  target: WorkflowNode | undefined,
+  sourceRun: { activePorts: unknown; output: unknown } | undefined,
+) {
+  if (!sourceRun || !connectedPortIsActive(edge, sourceRun)) return false;
+  if (source?.type !== "agent.rakazo_chief" || !target) return true;
+  const targetAgentId = agentId(target);
+  if (!targetAgentId) return true;
+  const output = sourceRun.output;
+  if (!output || typeof output !== "object" || Array.isArray(output)) return false;
+  const delegations = (output as Record<string, unknown>).delegations;
+  return (
+    Array.isArray(delegations) &&
+    delegations.some(
+      (delegation) =>
+        delegation &&
+        typeof delegation === "object" &&
+        !Array.isArray(delegation) &&
+        (delegation as Record<string, unknown>).agentId === targetAgentId,
+    )
+  );
+}
+
 function ancestorsOf(nodeId: string, definition: WorkflowDefinition): Set<string> {
   const ancestors = new Set<string>();
   const parents = new Map<string, string[]>();
@@ -40,11 +71,13 @@ export function nodeRunInput(
   }[],
 ): { input: Record<string, unknown>; predecessorOutputs: Map<string, Record<string, unknown>> } {
   const ancestors = ancestorsOf(node.id, definition);
-  const completed = new Map(
-    nodeRuns
-      .filter((row) => ancestors.has(row.nodeId) && row.status === "COMPLETED")
-      .map((row) => [row.nodeId, ensureJsonObject(row.output, "Node output")]),
-  );
+  const completed = new Map<string, Record<string, unknown>>();
+  for (const row of nodeRuns) {
+    if (!ancestors.has(row.nodeId) || row.status !== "COMPLETED") continue;
+    if (!row.output || typeof row.output !== "object" || Array.isArray(row.output)) continue;
+    if (!Object.keys(row.output).length) continue;
+    completed.set(row.nodeId, ensureJsonObject(row.output, "Node output"));
+  }
   return {
     input: { run: runInput, predecessors: Object.fromEntries(completed) },
     predecessorOutputs: completed,
@@ -57,6 +90,7 @@ export function availableNodes(
     nodeId: string;
     status: string;
     activePorts: unknown;
+    output: unknown;
     wakeAt: Date | null;
   }[],
   now: Date,
@@ -77,7 +111,15 @@ export function availableNodes(
     if (node.type === "logic.merge" && node.config.mode === "first_complete") {
       const active = incoming.some((edge) => {
         const parent = byId.get(edge.source);
-        return parent?.status === "COMPLETED" && connectedPortIsActive(edge, parent);
+        return (
+          parent?.status === "COMPLETED" &&
+          edgeIsActive(
+            edge,
+            definition.nodes.find(({ id }) => id === edge.source),
+            definition.nodes.find(({ id }) => id === edge.target),
+            parent,
+          )
+        );
       });
       if (active) ready.push(node.id);
       else if (
@@ -94,7 +136,15 @@ export function availableNodes(
       continue;
     const active = incoming.some((edge) => {
       const parent = byId.get(edge.source);
-      return parent?.status === "COMPLETED" && connectedPortIsActive(edge, parent);
+      return (
+        parent?.status === "COMPLETED" &&
+        edgeIsActive(
+          edge,
+          definition.nodes.find(({ id }) => id === edge.source),
+          node,
+          parent,
+        )
+      );
     });
     if (active) ready.push(node.id);
     else skipped.push(node.id);

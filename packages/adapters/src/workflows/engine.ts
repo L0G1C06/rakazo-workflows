@@ -548,19 +548,18 @@ export function createWorkflowEngine(deps: {
               : "text",
           );
       if (result && ["QUEUED", "RUNNING", "WAITING_INPUT"].includes(result.status)) {
-        const oldStatus =
-          nodeRun.output && typeof nodeRun.output === "object"
-            ? (nodeRun.output as Record<string, unknown>).status
-            : undefined;
-        if (oldStatus !== result.status) {
-          const output = ensureJsonObject(result, "Agent execution output");
+        const oldOutput = nodeRun.output;
+        const newOutput = ensureJsonObject(result, "Agent execution output");
+        if (JSON.stringify(oldOutput) !== JSON.stringify(newOutput)) {
           await deps.prisma.$transaction(async (tx) => {
             await assertLeaseHeld(tx, lease);
             await tx.workflowNodeRun.update({
               where: { id: nodeRun.id },
               data: {
-                output: output as Prisma.InputJsonValue,
-                history: attempt ? withAttempt(history, attempt.attempt, { output }) : history,
+                output: newOutput as Prisma.InputJsonValue,
+                history: attempt
+                  ? withAttempt(history, attempt.attempt, { output: newOutput })
+                  : history,
               },
             });
             await updateRunEvent(tx, {
@@ -583,6 +582,8 @@ export function createWorkflowEngine(deps: {
       const now = new Date();
       const durationMs = attempt ? now.getTime() - Date.parse(attempt.startedAt) : 0;
       const retryable = timedOut || Boolean(result?.error?.retryable);
+      if (failed && result?.status === "FAILED")
+        await deps.agentGateway.cancel(reference, workflow.userId);
       const retry =
         failed && retryable && Boolean(attempt) && attempt!.attempt < maxAttemptsForNode(node);
       const retryAt = retry ? new Date(now.getTime() + retryDelayForNode(node)) : undefined;
@@ -895,6 +896,15 @@ export function createWorkflowEngine(deps: {
         runInput,
         variables: executionVariables(runInput),
         predecessorOutputs: prepared.predecessorOutputs,
+        predecessorNodes: new Map(
+          [...prepared.predecessorOutputs.keys()].flatMap((nodeId) => {
+            const source = definition.nodes.find((candidate) => candidate.id === nodeId);
+            return source ? [[nodeId, source] as const] : [];
+          }),
+        ),
+        triggerNode: definition.nodes.find(
+          (candidate) => candidate.type === `trigger.${workflow.triggerSource}`,
+        ),
         workflow,
         attempt: start.attempt,
         signal,

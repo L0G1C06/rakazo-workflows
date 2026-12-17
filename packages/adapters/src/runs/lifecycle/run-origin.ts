@@ -52,9 +52,10 @@ async function hasBotReplyBlock(
 export async function loadRunOrigin(prisma: PrismaClient, run: RunOrigin) {
   if (!isDelegatedRun(run.trigger)) return null;
   let id = run.delegatedFromRunId;
+  let crossesBots = false;
   for (let depth = 0; id && depth < 2; depth++) {
     const origin = await prisma.run.findFirst({
-      where: { id, botId: run.botId, spaceId: run.spaceId, userId: run.userId },
+      where: { id, spaceId: run.spaceId, userId: run.userId },
       include: {
         thread: {
           include: {
@@ -70,6 +71,7 @@ export async function loadRunOrigin(prisma: PrismaClient, run: RunOrigin) {
       },
     });
     if (!origin) return null;
+    crossesBots ||= Boolean(origin.botId && origin.botId !== run.botId);
     let repliesPromise: Promise<Array<{ id: string; blocks: unknown }>> | undefined;
     const loadReplies = () =>
       (repliesPromise ??= prisma.message.findMany({
@@ -88,6 +90,20 @@ export async function loadRunOrigin(prisma: PrismaClient, run: RunOrigin) {
     )
       return null;
     if (!isDelegatedRun(origin.trigger)) {
+      if (crossesBots) {
+        const thread = origin.thread;
+        const message = origin.sourceMessage;
+        const isWorkflowRequest =
+          thread?.id.startsWith("workflow:") &&
+          thread.helperBotId === origin.botId &&
+          thread.memberUserId === run.userId &&
+          !thread.groupId &&
+          !thread.externalConversationId &&
+          message?.threadId === thread.id &&
+          message.role === "user" &&
+          message.authorUserId === run.userId;
+        if (!isWorkflowRequest) return null;
+      }
       if (!origin.sourceMessage) {
         if (
           origin.trigger === "user" &&

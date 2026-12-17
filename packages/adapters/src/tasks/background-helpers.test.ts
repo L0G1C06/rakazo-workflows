@@ -38,7 +38,13 @@ function providerIds(provider: unknown): string[] | null {
 }
 
 function harness(
-  overrides: { trigger?: string; threadBotId?: string | null; providers?: string[] } = {},
+  overrides: {
+    trigger?: string;
+    threadBotId?: string | null;
+    providers?: string[];
+    target?: { id: string; name: string; access: string; conversationMode: string } | null;
+    visible?: boolean;
+  } = {},
 ) {
   const createRun = vi.fn(async (_args: unknown) => ({ id: "helper-run" }));
   const credentials = (overrides.providers ?? []).map((provider) => ({
@@ -65,7 +71,9 @@ function harness(
     message: {
       findMany: vi.fn(async (_args: unknown): Promise<{ id: string; blocks: unknown[] }[]> => []),
     },
-    thread: { create: vi.fn(async () => ({ id: "helper-thread" })) },
+    thread: {
+      create: vi.fn(async (_args: { data: Record<string, unknown> }) => ({ id: "helper-thread" })),
+    },
     task: { create: vi.fn(async () => ({ id: "helper-task" })) },
     run: {
       findFirst: vi.fn(async () => null),
@@ -99,6 +107,15 @@ function harness(
       findFirst: vi.fn(async (args?: { where?: { id?: string } }) => {
         return secrets.find((secret) => secret.id === args?.where?.id) ?? null;
       }),
+    },
+    bot: {
+      findFirst: vi.fn(async (args?: { where?: { AND?: unknown[] } }) =>
+        args?.where?.AND
+          ? overrides.visible === false
+            ? null
+            : (overrides.target ?? null)
+          : (overrides.target ?? null),
+      ),
     },
   };
   const enqueue = vi.fn(async () => undefined);
@@ -141,6 +158,87 @@ describe("starting a background helper", () => {
     expect(h.prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
       timeout: 20_000,
     });
+  });
+
+  it("runs an explicitly assigned same-Space teammate as its own native Rakazo task", async () => {
+    const h = harness({
+      target: { id: "rodar-bot", name: "RodarBot", access: "space", conversationMode: "shared" },
+    });
+    h.ctx.thread.id = "workflow:run:chief:1:chief-id";
+    await expect(
+      startBackgroundHelper(h.ctx, { ...START, agentId: "rodar-bot" }),
+    ).resolves.toMatchObject({
+      ok: true,
+      name: "RodarBot",
+    });
+
+    expect(h.prisma.bot.findFirst).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "rodar-bot", spaceId: "space", archivedAt: null }),
+      select: { id: true, name: true, access: true, conversationMode: true },
+    });
+    expect(h.createRun).toHaveBeenCalledWith({
+      data: expect.objectContaining({ botId: "rodar-bot", delegatedFromRunId: "run-1" }),
+      select: { id: true },
+    });
+    expect(h.tx.thread.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ helperBotId: "rodar-bot" }),
+      select: { id: true },
+    });
+    expect(h.tx.thread.create.mock.calls[0]?.[0].data).not.toHaveProperty("memberUserId");
+  });
+
+  it("allows an explicitly assigned restricted teammate when the user can view it", async () => {
+    const h = harness({
+      target: { id: "rodar-bot", name: "RodarBot", access: "selected", conversationMode: "shared" },
+    });
+    h.ctx.thread.id = "workflow:run:chief:1:chief-id";
+    await expect(
+      startBackgroundHelper(h.ctx, { ...START, agentId: "rodar-bot" }),
+    ).resolves.toMatchObject({
+      ok: true,
+      name: "RodarBot",
+    });
+    expect(h.createRun).toHaveBeenCalledWith({
+      data: expect.objectContaining({ botId: "rodar-bot" }),
+      select: { id: true },
+    });
+  });
+
+  it("limits explicit teammate routing to workflow threads", async () => {
+    const h = harness({
+      target: { id: "rodar-bot", name: "RodarBot", access: "space", conversationMode: "shared" },
+    });
+    await expect(startBackgroundHelper(h.ctx, { ...START, agentId: "rodar-bot" })).resolves.toEqual(
+      {
+        error: "Direct agent delegation is available only in Rakazo Workflows",
+      },
+    );
+    expect(h.prisma.bot.findFirst).not.toHaveBeenCalled();
+    expect(h.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["unknown", { target: null, visible: false }],
+    [
+      "restricted",
+      {
+        target: {
+          id: "rodar-bot",
+          name: "RodarBot",
+          access: "selected",
+          conversationMode: "shared",
+        },
+        visible: false,
+      },
+    ],
+  ])("does not start a teammate task when it is %s", async (_label, override) => {
+    const h = harness(override);
+    h.ctx.thread.id = "workflow:run:chief:1:chief-id";
+    await expect(startBackgroundHelper(h.ctx, { ...START, agentId: "rodar-bot" })).resolves.toEqual(
+      { error: "That agent is unavailable in this Space" },
+    );
+    expect(h.prisma.$transaction).not.toHaveBeenCalled();
+    expect(h.enqueue).not.toHaveBeenCalled();
   });
 
   it("preserves the source user's attachments on the independent run", async () => {

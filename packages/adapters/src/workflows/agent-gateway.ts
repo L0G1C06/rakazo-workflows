@@ -11,6 +11,7 @@ import {
   FIRST_BOT_SPAWN_KEY,
   MessageBlock,
 } from "@rakazo/contracts";
+import { BACKGROUND_HELPER_TRIGGER, HELPER_RESULT_TRIGGER } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { cancelRunsInTransaction, createRepos } from "@rakazo/db";
 import { safeError } from "./engine-data.js";
@@ -86,13 +87,27 @@ function statusOf(status: string): AgentExecutionOutput["status"] {
   }
 }
 
+function truncateUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  let output = "";
+  let bytes = 0;
+  for (const character of text) {
+    const size = Buffer.byteLength(character, "utf8");
+    if (bytes + size > maxBytes)
+      return bytes + Buffer.byteLength("…", "utf8") <= maxBytes ? `${output}…` : output;
+    output += character;
+    bytes += size;
+  }
+  return output;
+}
+
 function responseText(blocks: unknown): string {
   const parsed = MessageBlock.array().safeParse(blocks);
   if (!parsed.success) return "";
-  return parsed.data
-    .flatMap((block) => (block.kind === "text" ? [block.text] : []))
-    .join("\n")
-    .slice(0, 128_000);
+  return truncateUtf8(
+    parsed.data.flatMap((block) => (block.kind === "text" ? [block.text] : [])).join("\n"),
+    120_000,
+  );
 }
 
 function referenceFrom(input: AgentExecutionInput, agentId: string, taskId: string, runId: string) {
@@ -175,14 +190,34 @@ export function createRakazoAgentGateway(deps: {
     botId: string;
     status: string;
   }) {
-    if (!["queued", "leased", "running", "waiting_input", "waiting_takeover"].includes(run.status))
-      return false;
     const cancelled = await deps.prisma.$transaction(async (tx) => {
-      const current = await tx.run.findFirst({
+      const children = await tx.run.findMany({
         where: {
-          id: run.id,
-          taskId: run.taskId,
-          botId: run.botId,
+          delegatedFromRunId: run.id,
+          spaceId: run.spaceId,
+          userId: run.userId,
+          trigger: BACKGROUND_HELPER_TRIGGER,
+          task: { userId: run.userId },
+        },
+        select: { id: true },
+        take: 100,
+      });
+      const resultRuns = children.length
+        ? await tx.run.findMany({
+            where: {
+              delegatedFromRunId: { in: children.map(({ id }) => id) },
+              spaceId: run.spaceId,
+              userId: run.userId,
+              trigger: HELPER_RESULT_TRIGGER,
+              task: { userId: run.userId },
+            },
+            select: { id: true },
+            take: 100,
+          })
+        : [];
+      const current = await tx.run.findMany({
+        where: {
+          id: { in: [run.id, ...children.map(({ id }) => id), ...resultRuns.map(({ id }) => id)] },
           spaceId: run.spaceId,
           userId: run.userId,
           status: { in: ["queued", "leased", "running", "waiting_input", "waiting_takeover"] },
@@ -198,21 +233,22 @@ export function createRakazoAgentGateway(deps: {
           status: true,
         },
       });
-      if (!current) return null;
-      const cancelledRuns = await cancelRunsInTransaction(tx, [current], new Date());
-      return cancelledRuns[0] ?? null;
+      return cancelRunsInTransaction(tx, current, new Date());
     });
-    if (!cancelled) return false;
-    await deps.jobs.cancel(runJobKey(cancelled.id)).catch(() => undefined);
-    await deps.events.append({
-      spaceId: cancelled.spaceId,
-      threadId: cancelled.threadId,
-      botId: cancelled.botId,
-      runId: cancelled.id,
-      type: "run.cancelled",
-      payload: { reason: "Workflow execution cancelled" },
-    });
-    return true;
+    await Promise.all(
+      cancelled.map(async (cancelledRun) => {
+        await deps.jobs.cancel(runJobKey(cancelledRun.id)).catch(() => undefined);
+        await deps.events.append({
+          spaceId: cancelledRun.spaceId,
+          threadId: cancelledRun.threadId,
+          botId: cancelledRun.botId,
+          runId: cancelledRun.id,
+          type: "run.cancelled",
+          payload: { reason: "Workflow execution cancelled" },
+        });
+      }),
+    );
+    return cancelled.length > 0;
   }
 
   return {
@@ -293,7 +329,7 @@ export function createRakazoAgentGateway(deps: {
       });
       if (!run || run.userId !== userId || run.userId !== run.task.userId)
         throw new Error("Rakazo task reference is missing or inaccessible");
-      const status = statusOf(run.status);
+      let status = statusOf(run.status);
       const finalMessage =
         status === "COMPLETED"
           ? await deps.prisma.message.findFirst({
@@ -302,8 +338,7 @@ export function createRakazoAgentGateway(deps: {
               select: { blocks: true },
             })
           : null;
-      const text = status === "COMPLETED" ? responseText(finalMessage?.blocks) : undefined;
-      let structuredResponse: unknown;
+      let text = status === "COMPLETED" ? responseText(finalMessage?.blocks) : undefined;
       let error: AgentExecutionOutput["error"];
       if (status === "FAILED")
         error = {
@@ -311,6 +346,181 @@ export function createRakazoAgentGateway(deps: {
           message: safeError(new Error(run.error ?? "Agent task failed")),
           retryable: true,
         };
+      const children = await deps.prisma.run.findMany({
+        where: {
+          spaceId: reference.spaceId,
+          userId,
+          delegatedFromRunId: reference.runId,
+          trigger: BACKGROUND_HELPER_TRIGGER,
+        },
+        select: {
+          id: true,
+          taskId: true,
+          botId: true,
+          threadId: true,
+          sourceMessageId: true,
+          status: true,
+          error: true,
+          startedAt: true,
+          completedAt: true,
+          botOutcomeReturnedAt: true,
+          createdAt: true,
+          bot: { select: { name: true } },
+          sourceMessage: { select: { blocks: true } },
+        },
+        orderBy: { createdAt: "asc" },
+        take: 100,
+      });
+      const resultRuns = children.length
+        ? await deps.prisma.run.findMany({
+            where: {
+              spaceId: reference.spaceId,
+              userId,
+              botId: reference.agentId,
+              threadId: run.threadId,
+              delegatedFromRunId: { in: children.map(({ id }) => id) },
+              trigger: HELPER_RESULT_TRIGGER,
+            },
+            select: { id: true, status: true, error: true, createdAt: true, completedAt: true },
+            orderBy: { createdAt: "asc" },
+            take: 100,
+          })
+        : [];
+      let consolidatedRunId: string | undefined;
+      let completedAt = run.completedAt;
+      if (status === "COMPLETED" && children.length) {
+        const returned = children.every((child) => child.botOutcomeReturnedAt !== null);
+        if (!returned) {
+          status = "RUNNING";
+          text = undefined;
+        } else if (resultRuns.length < children.length) {
+          status = "FAILED";
+          text = undefined;
+          error = {
+            code: "DELEGATION_RESULT_MISSING",
+            message: "A delegated agent finished without a persisted result for the Chief",
+            retryable: true,
+          };
+        } else if (
+          resultRuns.some((item) => !["completed", "failed", "cancelled"].includes(item.status))
+        ) {
+          status = "RUNNING";
+          text = undefined;
+        } else {
+          const latest = resultRuns.at(-1);
+          if (latest?.status !== "completed") {
+            status = "FAILED";
+            text = undefined;
+            error = {
+              code: "DELEGATION_FAILED",
+              message: "One or more delegated agents did not return a consolidated result",
+              retryable: true,
+            };
+          } else {
+            completedAt = latest.completedAt ?? completedAt;
+            const consolidated = await deps.prisma.message.findFirst({
+              where: { runId: latest.id, threadId: run.threadId, role: "bot" },
+              orderBy: { seq: "desc" },
+              select: { blocks: true },
+            });
+            text = responseText(consolidated?.blocks);
+            consolidatedRunId = latest.id;
+            if (!text) {
+              status = "FAILED";
+              error = {
+                code: "MISSING_CONSOLIDATED_RESPONSE",
+                message: "The Chief completed without a written consolidated response",
+                retryable: true,
+              };
+            }
+          }
+        }
+      }
+      const delegationDetails = await Promise.all(
+        children.map(async (child) => {
+          const card = MessageBlock.array().safeParse(child.sourceMessage?.blocks);
+          const task = card.success
+            ? card.data.find((block) => block.kind === "subagent")?.task
+            : undefined;
+          const final =
+            child.status === "completed"
+              ? await deps.prisma.message.findFirst({
+                  where: { runId: child.id, threadId: child.threadId, role: "bot" },
+                  orderBy: { seq: "desc" },
+                  select: { blocks: true },
+                })
+              : null;
+          return {
+            runId: child.id,
+            agentId: child.botId,
+            agentName: child.bot.name,
+            status: child.status,
+            taskId: child.taskId,
+            ...(task ? { task } : {}),
+            ...(final ? { responseText: responseText(final.blocks) } : {}),
+            durationMs:
+              child.startedAt && child.completedAt
+                ? child.completedAt.getTime() - child.startedAt.getTime()
+                : null,
+            ...(child.status !== "completed"
+              ? {
+                  error: {
+                    code: "AGENT_FAILED",
+                    message: safeError(new Error(child.error ?? `Agent task ${child.status}`)),
+                    retryable: true,
+                  },
+                }
+              : {}),
+          };
+        }),
+      );
+      // Keep the complete node output inside the workflow's 128 KB persisted-data limit while
+      // retaining a useful excerpt for each delegate. The Chief's final response gets the larger
+      // share because it is what the workflow presents to its downstream nodes.
+      let delegationBudget = children.length ? (format === "json" ? 12_000 : 16_000) : 0;
+      let taskBudget = children.length ? 4_000 : 0;
+      let errorBudget = children.length ? 4_000 : 0;
+      const delegations = delegationDetails.map((delegation) => {
+        const responseText = delegation.responseText
+          ? truncateUtf8(delegation.responseText, Math.min(12_000, delegationBudget))
+          : undefined;
+        const task = delegation.task
+          ? truncateUtf8(delegation.task, Math.min(2_000, taskBudget))
+          : undefined;
+        const errorMessage = delegation.error?.message
+          ? truncateUtf8(delegation.error.message, Math.min(2_000, errorBudget))
+          : undefined;
+        if (responseText) delegationBudget -= Buffer.byteLength(responseText, "utf8");
+        if (task) taskBudget -= Buffer.byteLength(task, "utf8");
+        if (errorMessage) errorBudget -= Buffer.byteLength(errorMessage, "utf8");
+        return {
+          ...delegation,
+          ...(responseText ? { responseText } : { responseText: undefined }),
+          ...(task ? { task } : { task: undefined }),
+          ...(delegation.error
+            ? { error: { ...delegation.error, message: errorMessage || "Agent task failed" } }
+            : {}),
+        };
+      });
+      const responseLimit = children.length
+        ? format === "json"
+          ? 16_000
+          : 24_000
+        : format === "json"
+          ? 48_000
+          : 100_000;
+      if (text && Buffer.byteLength(text, "utf8") > responseLimit) {
+        status = "FAILED";
+        text = undefined;
+        error = {
+          code: "AGENT_RESPONSE_TOO_LARGE",
+          message: "The Chief's response exceeded the workflow output limit",
+          retryable: false,
+        };
+      } else if (text) {
+        text = truncateUtf8(text, responseLimit);
+      }
+      let structuredResponse: unknown;
       if (status === "COMPLETED" && format === "json") {
         try {
           structuredResponse = JSON.parse(text ?? "");
@@ -320,29 +530,19 @@ export function createRakazoAgentGateway(deps: {
             message: "The agent response is not valid JSON",
             retryable: false,
           };
+          status = "FAILED";
         }
       }
-      const children = await deps.prisma.run.findMany({
-        where: { spaceId: reference.spaceId, delegatedFromRunId: reference.runId },
-        select: { id: true, botId: true, status: true },
-        orderBy: { createdAt: "asc" },
-        take: 100,
-      });
       return AgentExecutionOutputSchema.parse({
         reference,
         agentName: run.bot.name,
-        status: error?.code === "INVALID_AGENT_RESPONSE" ? "FAILED" : status,
+        status,
         ...(text !== undefined ? { responseText: text } : {}),
         ...(structuredResponse !== undefined ? { structuredResponse } : {}),
         durationMs:
-          run.startedAt && run.completedAt
-            ? run.completedAt.getTime() - run.startedAt.getTime()
-            : null,
-        delegations: children.map(({ id, botId, status: childStatus }) => ({
-          runId: id,
-          agentId: botId,
-          status: childStatus,
-        })),
+          run.startedAt && completedAt ? completedAt.getTime() - run.startedAt.getTime() : null,
+        ...(consolidatedRunId ? { consolidatedRunId } : {}),
+        delegations,
         ...(error ? { error } : {}),
       });
     },

@@ -1,28 +1,17 @@
-import type { AgentExecutionInput, AgentExecutionOutput, WorkflowNode } from "@rakazo/contracts";
+import type { AgentExecutionInput, AgentExecutionOutput } from "@rakazo/contracts";
 import { AgentExecutionOutputSchema, AgentTaskReferenceSchema } from "@rakazo/contracts";
 import type { WorkflowExecutorOverrides, WorkflowNodeExecutorContext } from "@rakazo/core";
 import { resolveWorkflowValue, WorkflowRetryableError } from "@rakazo/core";
 import type { AgentGateway } from "./agent-gateway.js";
 import { AgentGatewayError } from "./agent-gateway.js";
+import { buildWorkflowAgentInputs } from "./context-builder.js";
 import { safeError } from "./engine-data.js";
-
-type AgentNode = Extract<WorkflowNode, { type: `agent.${string}` }>;
 
 function valueContext(context: WorkflowNodeExecutorContext) {
   return {
     input: context.runInput,
     variables: context.variables,
     predecessorOutputs: context.predecessorOutputs,
-  };
-}
-
-function agentInputs(context: WorkflowNodeExecutorContext, node: AgentNode) {
-  const mappings = node.config.inputMapping;
-  if (Object.keys(mappings).length)
-    return resolveWorkflowValue(mappings, valueContext(context)) as Record<string, unknown>;
-  return {
-    inputs: context.runInput,
-    predecessorOutputs: Object.fromEntries(context.predecessorOutputs),
   };
 }
 
@@ -68,7 +57,16 @@ export function createRakazoAgentExecutors(gateway: AgentGateway): WorkflowExecu
             resolveWorkflowValue(node.config.instructions, valueContext(context)),
           ),
           context: String(resolveWorkflowValue(node.config.context, valueContext(context))),
-          inputs: agentInputs(context, node) as AgentExecutionInput["inputs"],
+          inputs: buildWorkflowAgentInputs({
+            runInput: context.runInput,
+            triggerSource: context.workflow.triggerSource,
+            triggerNode: context.triggerNode,
+            predecessorOutputs: context.predecessorOutputs,
+            predecessorNodes: context.predecessorNodes,
+            mappedInputs: resolveWorkflowValue(node.config.inputMapping, valueContext(context)) as
+              | Record<string, unknown>
+              | undefined,
+          }) as AgentExecutionInput["inputs"],
           responseFormat: node.config.responseFormat,
         },
         context.signal,

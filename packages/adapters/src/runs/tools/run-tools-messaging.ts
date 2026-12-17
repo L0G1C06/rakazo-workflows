@@ -292,12 +292,14 @@ export const messagingTools: ToolHandlers = {
   },
   async run_subagent(ctx, call) {
     const { args } = call;
+    const agentId = String(args.agent_id ?? "").trim();
     return call.finish(
       await startBackgroundHelper(ctx, {
         name:
           String(args.name ?? "helper")
             .trim()
             .slice(0, 80) || "helper",
+        ...(agentId ? { agentId } : {}),
         task: redactSecrets(String(args.task ?? "").trim(), ctx.secrets),
         instructions: redactSecrets(String(args.instructions ?? "").trim(), ctx.secrets),
         modelProvider: String(args.model_provider ?? "").trim(),

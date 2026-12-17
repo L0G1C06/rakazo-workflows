@@ -204,3 +204,97 @@ it("rejects cancelled card-answered user origin without sourceMessage when not r
   });
   expect(result).toBeNull();
 });
+
+it.each(["helper", "helper_result"] as const)(
+  "authorizes cross-bot %s ancestry only through the owning workflow request",
+  async (trigger) => {
+    const root = {
+      id: "chief-run",
+      botId: "chief",
+      status: "completed",
+      trigger: "user",
+      threadId: "workflow:workflow-run:node:1:chief",
+      sourceMessage: {
+        id: "request",
+        threadId: "workflow:workflow-run:node:1:chief",
+        role: "user",
+        authorUserId: "user",
+      },
+      thread: {
+        id: "workflow:workflow-run:node:1:chief",
+        helperBotId: "chief",
+        memberUserId: "user",
+        groupId: null,
+        externalConversationId: null,
+        group: null,
+      },
+    };
+    const helper = {
+      id: "helper-run",
+      botId: "specialist",
+      status: "completed",
+      trigger: "helper",
+      delegatedFromRunId: root.id,
+      threadId: "private-helper-thread",
+      sourceMessage: null,
+      thread: { id: "private-helper-thread", groupId: null, group: null },
+    };
+    const runs = trigger === "helper" ? [root] : [helper, root];
+    const prisma = {
+      run: {
+        findFirst: vi.fn(async ({ where: { id } }) => runs.find((run) => run.id === id) ?? null),
+      },
+      message: { findMany: vi.fn(async () => []) },
+    } as unknown as PrismaClient;
+
+    const result = await loadRunOrigin(prisma, {
+      id: "delegated-run",
+      trigger,
+      delegatedFromRunId: trigger === "helper" ? root.id : helper.id,
+      botId: trigger === "helper" ? "specialist" : "chief",
+      spaceId: "space",
+      userId: "user",
+    });
+
+    expect(result).toEqual(root);
+  },
+);
+
+it("rejects cross-bot delegation rooted in an ordinary chat", async () => {
+  const origin = {
+    id: "other-bot-run",
+    botId: "other-bot",
+    status: "completed",
+    trigger: "user",
+    threadId: "ordinary-chat",
+    sourceMessage: {
+      id: "request",
+      threadId: "ordinary-chat",
+      role: "user",
+      authorUserId: "user",
+    },
+    thread: {
+      id: "ordinary-chat",
+      helperBotId: "other-bot",
+      memberUserId: "user",
+      groupId: null,
+      externalConversationId: null,
+      group: null,
+    },
+  };
+  const prisma = {
+    run: { findFirst: vi.fn(async () => origin) },
+    message: { findMany: vi.fn(async () => []) },
+  } as unknown as PrismaClient;
+
+  await expect(
+    loadRunOrigin(prisma, {
+      id: "delegated-run",
+      trigger: "helper",
+      delegatedFromRunId: origin.id,
+      botId: "specialist",
+      spaceId: "space",
+      userId: "user",
+    }),
+  ).resolves.toBeNull();
+});

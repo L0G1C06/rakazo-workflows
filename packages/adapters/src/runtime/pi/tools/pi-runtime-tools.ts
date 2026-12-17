@@ -457,6 +457,7 @@ function toAgentTool(
       if (tool.name === "run_subagent") {
         return {
           name: String(raw.name ?? "helper"),
+          ...(raw.agent_id ? { agent_id: String(raw.agent_id) } : {}),
           task: String(raw.task ?? ""),
           instructions: raw.instructions ? String(raw.instructions) : "",
           model_provider: String(raw.model_provider ?? ""),

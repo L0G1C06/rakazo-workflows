@@ -112,13 +112,17 @@ export const fleetTools: ConnectorTool[] = [
   {
     name: "run_subagent",
     description:
-      "Delegate a task to an independent subagent. Returns immediately; its result comes back later. You remain available to the user. Never call this because the user asked to create a bot — that is spawn_bot, and spawn_bot alone.",
+      "Delegate a task to an independent subagent. In Rakazo Workflows, set agent_id to an accessible teammate's exact id to run that bot on the assigned task. Returns immediately; the result is returned to the coordinator later. Never call this because the user asked to create a bot — that is spawn_bot, and spawn_bot alone.",
     inputSchema: {
       type: "object",
       properties: {
         name: {
           type: "string",
           description: "Short label shown in the thread, e.g. scout or reviewer.",
+        },
+        agent_id: {
+          type: "string",
+          description: "Exact teammate id from the directory; only available in Rakazo Workflows.",
         },
         task: { type: "string", description: "The work the helper should complete." },
         instructions: {

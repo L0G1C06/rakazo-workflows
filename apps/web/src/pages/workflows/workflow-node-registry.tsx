@@ -130,7 +130,6 @@ export const WORKFLOW_NODE_REGISTRY = {
       { key: "agentId", control: "bot" },
       { key: "instructions", control: "textarea" },
       { key: "context", control: "textarea" },
-      { key: "inputMapping", control: "json" },
       {
         key: "responseFormat",
         control: "select",
@@ -155,7 +154,6 @@ export const WORKFLOW_NODE_REGISTRY = {
     fields: [
       { key: "instructions", control: "textarea" },
       { key: "context", control: "textarea" },
-      { key: "inputMapping", control: "json" },
       {
         key: "responseFormat",
         control: "select",
