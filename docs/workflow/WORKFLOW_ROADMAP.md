@@ -72,9 +72,9 @@ Limites intencionais desta fase: agentes, triggers Webhook/Schedule/Git, shell, 
 
 Critério de saída atendido para os sete executores publicados: execução persistente sequencial e paralela, outputs, retomada de Wait, cancelamento, histórico e tratamento conservador de falhas após interrupção.
 
-### Fase 4 — Integração Rakazo
+### Fase 4 — Integração Rakazo (implementada; aceite completo pendente de validação)
 
-Implementado:
+Implementação existente:
 
 1. `AgentGateway` define a fronteira provider-neutral; somente `createRakazoAgentGateway` existe. Rakazo Agent, Chief e Specialized Bot usam o mesmo executor, sem duplicar o runtime ou o modelo de bots.
 2. Bots disponíveis são consultados via `createRepos(prisma).listBots(actor)` no Space do usuário. O Chief resolve por `FIRST_BOT_SPAWN_KEY`, usando o nome legado `Chief` apenas quando único. Salvamento/publicação e execução revalidam acesso no backend.
@@ -84,7 +84,25 @@ Implementado:
 6. A retomada lê estado, mensagem final e delegações do Run real, salva resposta textual ou JSON e aplica timeout/retry. Cancelamento marca o Run/Task do Rakazo como cancelado e cancela seu job, usando o lifecycle existente.
 7. Inspector e biblioteca permitem agente real, instrução, contexto, mapeamento de inputs, formato de resposta, timeout e retries. O painel de execução exibe bot, tarefa, estado, duração, resposta, erro e delegações.
 
-Validação: testes unitários cobrem montagem de inputs e seleção de Chief; o teste PostgreSQL cobre criação/replay idempotente de Task/Run, thread isolada, leitura do resultado, cancelamento e bot inacessível. Esses testes validam a integração persistente com o runtime. A inferência de modelo ao vivo depende de provider e runtime configurados e deve ser distinguida no relatório de validação.
+#### Encadeamento de outputs
+
+O engine disponibiliza ao nó os outputs dos seus ancestrais. Para agentes, a saída textual fica em `output.responseText`. Sem um mapeamento explícito, o prompt do agente recebe os outputs anteriores no objeto JSON `predecessorOutputs`. Para deixar a entrada inequívoca, configure **Input mapping (JSON)** no nó seguinte:
+
+```json
+{
+  "previousText": "{{nodes.ID_DO_NODE_ANTERIOR.output.responseText}}"
+}
+```
+
+Substitua `ID_DO_NODE_ANTERIOR` pelo ID real do nó anterior e instrua o agente a usar `previousText`. `instructions` e `context` também aceitam referências `{{nodes.<id>.output.<caminho>}}`. A interface atualmente oferece o mapeamento JSON, sem um seletor visual de outputs; portanto, esse ID precisa ser informado manualmente.
+
+O runtime normal do Rakazo inclui a data e hora atuais no contexto de cada turno do agente, usando o fuso horário do usuário quando disponível. O Workflow Engine, porém, não expõe um valor de data/hora em expressões de workflow como `{{now}}`; obter e formatar a data depende da instrução enviada ao agente, não de um valor determinístico mapeado pelo workflow.
+
+#### Validação e pendências para o aceite
+
+Os testes unitários de `agent-executor` cobrem o mapeamento de inputs e o encaminhamento do nó Chief. O teste PostgreSQL de `agent-gateway` cobre criação e replay da tarefa, thread isolada, leitura de resposta textual/JSON, cancelamento e recusa de bot inacessível. O teste PostgreSQL depende de `VERIFY_DATABASE=1` e `DATABASE_URL`; ele não comprova inferência de modelo ao vivo. A execução local relatada nesta sessão confirmou uma tarefa real do Chief para a instrução “Say Hello World”.
+
+A Fase 4 ainda não deve ser marcada como integralmente validada. Antes de fechar o aceite, registrar a validação de ponta a ponta de dois nós de agente com o mapeamento explícito acima e confirmar, em runtime configurado, os cenários de falha, timeout, cancelamento, retry, recuperação após reinício, autorização e isolamento entre Spaces e carregamento dinâmico do seletor. A saída relatada do segundo nó não incluiu a data/hora; isso não demonstra falha no transporte do output e também não valida a formatação temporal solicitada.
 
 ### Fase 5 — Executors e lógica
 
