@@ -72,37 +72,32 @@ Limites intencionais desta fase: agentes, triggers Webhook/Schedule/Git, shell, 
 
 Critério de saída atendido para os sete executores publicados: execução persistente sequencial e paralela, outputs, retomada de Wait, cancelamento, histórico e tratamento conservador de falhas após interrupção.
 
-### Fase 4 — Integração Rakazo (implementada; aceite completo pendente de validação)
+### Fase 4 — Integração Rakazo (implementação concluída; validação ponta a ponta pendente)
 
-Implementação existente:
+Implementado:
 
-1. `AgentGateway` define a fronteira provider-neutral; somente `createRakazoAgentGateway` existe. Rakazo Agent, Chief e Specialized Bot usam o mesmo executor, sem duplicar o runtime ou o modelo de bots.
-2. Bots disponíveis são consultados via `createRepos(prisma).listBots(actor)` no Space do usuário. O Chief resolve por `FIRST_BOT_SPAWN_KEY`, usando o nome legado `Chief` apenas quando único. Salvamento/publicação e execução revalidam acesso no backend.
-3. O gateway cria a tarefa pelo contrato interno `ThreadEvents.sendUserMessage`, que persiste mensagem, Task e Run; `JobPublisher` acorda o executor normal do Rakazo.
-4. Cada WorkflowRun/node/tentativa usa uma thread helper privada e separada da conversa humana do bot. O contexto de inputs mascara campos com nomes de credenciais; secrets não são armazenados na definição nem enviados automaticamente.
-5. `WorkflowNodeRun.agentRunId` e `agentTaskId` guardam a correlação. O nonce determinístico recupera a mesma mensagem/Run se houver queda entre criação e persistência da referência. Ao finalizar a tarefa, `createRunExecutor` chama o engine no processo atual e agenda `workflow.continue` como recuperação durável.
-6. A retomada lê estado, mensagem final e delegações do Run real, salva resposta textual ou JSON e aplica timeout/retry. Cancelamento marca o Run/Task do Rakazo como cancelado e cancela seu job, usando o lifecycle existente.
-7. Inspector e biblioteca permitem agente real, instrução, contexto, mapeamento de inputs, formato de resposta, timeout e retries. O painel de execução exibe bot, tarefa, estado, duração, resposta, erro e delegações.
+1. `AgentGateway` mantém a fronteira provider-neutral; Rakazo Agent, Chief e Specialized Bot usam o runtime nativo de bots, Tasks, Runs, Threads e `JobPublisher`. Não há runtime paralelo.
+2. O contexto dos nós de agente é montado automaticamente com o input do trigger e os outputs não vazios de todos os nós ancestrais, incluindo tipo, nome e ID de origem. Instructions, Additional Context e Expected Output são as configurações necessárias; Input Mapping continua apenas para compatibilidade com workflows antigos e não é exigido.
+3. A lista de agentes vem dos bots acessíveis no Space. O Chief é resolvido por `FIRST_BOT_SPAWN_KEY`, com fallback ao nome legado `Chief` somente quando único. A seleção do modelo é registrada pelas delegações nativas `run_subagent`, com o ID estável do agente e a tarefa atribuída.
+4. Quando nós Agent estão ligados diretamente à saída do Chief, o scheduler ativa apenas os nós cujos IDs aparecem nas delegações do resultado do Chief. Agentes não selecionados são marcados `SKIPPED`; delegações intencionais a vários agentes ativam todos os ramos correspondentes. Texto livre sem uma delegação registrada não dispara um agente.
+5. Cada tarefa usa uma thread privada própria, separada da conversa humana e da memória privada do agente. A autorização preserva o usuário e o Space de origem; delegações entre bots só são aceitas quando terminam numa solicitação de workflow pertencente ao mesmo usuário.
+6. IDs da tarefa e execução ficam associados ao nó do workflow. Nonces determinísticos permitem recuperar a tarefa após interrupção. O resultado real do helper é persistido no mecanismo nativo `helper_result`; a finalização retoma o workflow no processo ativo e agenda `workflow.continue` como recuperação durável.
+7. O gateway aguarda a conclusão e consolidação do Chief antes de concluir o nó. Resultados por agente incluem identidade, tarefa, estado, resposta, duração e erro. O painel de execução apresenta essa rastreabilidade.
+8. Timeout, retries, cancelamento e recuperação usam o lifecycle existente do Rakazo. As respostas permanecem sujeitas aos limites de tamanho do output do workflow.
 
-#### Encadeamento de outputs
+#### Contrato de contexto e outputs
 
-O engine disponibiliza ao nó os outputs dos seus ancestrais. Para agentes, a saída textual fica em `output.responseText`. Sem um mapeamento explícito, o prompt do agente recebe os outputs anteriores no objeto JSON `predecessorOutputs`. Para deixar a entrada inequívoca, configure **Input mapping (JSON)** no nó seguinte:
+Agentes recebem automaticamente o input do trigger e os outputs de todos os ancestrais não vazios. Cada origem acompanha `nodeId`, nome e tipo, para o modelo distinguir uma resposta de agente de um HTTP Request, Merge ou outro executor. A saída textual de um agente fica em `output.responseText`; respostas JSON também expõem `output.structuredResponse`.
 
-```json
-{
-  "previousText": "{{nodes.ID_DO_NODE_ANTERIOR.output.responseText}}"
-}
-```
+O campo `inputMapping` é opcional e serve apenas para preservar workflows antigos ou montar uma forma de entrada específica. Agentes Rakazo e Chief não exigem nomes de propriedades, expressões ou seleção manual de outputs.
 
-Substitua `ID_DO_NODE_ANTERIOR` pelo ID real do nó anterior e instrua o agente a usar `previousText`. `instructions` e `context` também aceitam referências `{{nodes.<id>.output.<caminho>}}`. A interface atualmente oferece o mapeamento JSON, sem um seletor visual de outputs; portanto, esse ID precisa ser informado manualmente.
+#### Validação e status do aceite
 
-O runtime normal do Rakazo inclui a data e hora atuais no contexto de cada turno do agente, usando o fuso horário do usuário quando disponível. O Workflow Engine, porém, não expõe um valor de data/hora em expressões de workflow como `{{now}}`; obter e formatar a data depende da instrução enviada ao agente, não de um valor determinístico mapeado pelo workflow.
+O conjunto focado de testes executado nesta revisão passou: 58 testes em seis arquivos, cobrindo construção automática do contexto, delegação e seleção de ramos, manutenção de colaboração entre agentes, autorização de origem, recuperação e outputs. `pnpm --filter @rakazo/adapters check`, `pnpm --filter @rakazo/contracts check`, Biome nos arquivos alterados e `git diff --check` também passaram.
 
-#### Validação e pendências para o aceite
+Os quatro testes PostgreSQL de `agent-gateway.postgres.test.ts` foram pulados nesta revisão porque o processo não tinha `DATABASE_URL`. Um ensaio real anterior reportou `RunOriginUnauthorizedError` na origem do helper e do `helper_result`, além de rejeição de `responseText` em formato de array. As correções correspondentes estão implementadas, mas ainda não foram confirmadas por uma nova execução real com Chief e agentes.
 
-Os testes unitários de `agent-executor` cobrem o mapeamento de inputs e o encaminhamento do nó Chief. O teste PostgreSQL de `agent-gateway` cobre criação e replay da tarefa, thread isolada, leitura de resposta textual/JSON, cancelamento e recusa de bot inacessível. O teste PostgreSQL depende de `VERIFY_DATABASE=1` e `DATABASE_URL`; ele não comprova inferência de modelo ao vivo. A execução local relatada nesta sessão confirmou uma tarefa real do Chief para a instrução “Say Hello World”.
-
-A Fase 4 ainda não deve ser marcada como integralmente validada. Antes de fechar o aceite, registrar a validação de ponta a ponta de dois nós de agente com o mapeamento explícito acima e confirmar, em runtime configurado, os cenários de falha, timeout, cancelamento, retry, recuperação após reinício, autorização e isolamento entre Spaces e carregamento dinâmico do seletor. A saída relatada do segundo nó não incluiu a data/hora; isso não demonstra falha no transporte do output e também não valida a formatação temporal solicitada.
+Por esse motivo, a implementação está concluída, mas o aceite ponta a ponta da Fase 4 permanece pendente. Para fechar o aceite, repetir com runtime configurado: seleção explícita de um agente sem disparar outro agente conectado; seleção automática; colaboração explícita; falha de um agente preservando os outros resultados; retomada após reinício sem duplicar tarefa; e isolamento entre Spaces. Os testes unitários não substituem essa validação real.
 
 ### Fase 5 — Executors e lógica
 

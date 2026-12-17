@@ -166,11 +166,11 @@ inexistentes, conexões duplicadas e ciclos; o Core repete as regras antes de pu
 Os campos do Inspector alteram apenas o JSON tipado do node e são persistidos junto com a definição
 existente. Salvar um draft permite configurações ainda incompletas; validar verifica campos
 obrigatórios e conexões. Bot nodes usam a listagem RPC real dos bots que o ator pode acessar no
-Space, e a API revalida as referências ao salvar, validar e publicar. A publicação continua restrita
-ao Manual Trigger até haver handlers no engine. `Rakazo Chief` é uma configuração que aponta para um
-bot existente: o modelo atual não representa um Chief exclusivo, e nenhuma execução de agente ocorre
-nesta fase. Os tipos de executor também são apenas definições; não executam shell, Docker, HTTP ou
-testes ainda.
+Space, e a API revalida as referências ao salvar, validar e publicar. No fechamento da Fase 2, a
+publicação continuava restrita ao Manual Trigger até a entrega do engine. `Rakazo Chief` é uma
+configuração que resolve um bot existente; o modelo atual não representa um Chief exclusivo por
+Space. A Fase 3 adicionou os executores de workflow e a Fase 4 integrou os nós de agente ao runtime
+descrito abaixo.
 
 `apps/web` usa React 19.3.1, Vite 8.3.7 e React Router 7.18.7. O Studio usa `@xyflow/react` 13.1.0, instalado como dependência exata do pacote web. O manifesto declara peers de React/React DOM 18 ou superior; a migração oficial requer Zustand 5 e lista como motivação melhorar suporte a Vite 8. O pacote carrega sua própria dependência Zustand 5, sem alterar a versão ou declarar Zustand diretamente no Rakazo.
 
@@ -190,7 +190,44 @@ HTTP limita a resposta a 128 KB e a configuração não pode atribuir cabeçalho
 
 O Studio web/Electron agora chama `startRun`, consulta detalhes persistidos, mostra estado por nó, inputs, outputs, tentativas, logs, duração e eventos e envia cancelamento. Leituras são atualizadas por sinais de Space; nenhum polling é usado. Mobile não apresenta o canvas e não oferece uma tela nativa de execução nesta entrega.
 
-Ainda não executam: bots/agentes, Webhook/Schedule/Git triggers, Shell, Docker, Test Runner, approval/review/user input e providers externos. Uma integração de credenciais para HTTP também permanece pendente; headers de autenticação configurados diretamente são bloqueados.
+Na entrega da Fase 3, ainda não executavam bots/agentes, Webhook/Schedule/Git triggers, Shell,
+Docker, Test Runner, approval/review/user input nem providers externos. A Fase 4 adiciona a execução
+dos nós Rakazo descrita abaixo. Os outros tipos continuam sem executor até suas fases; uma integração
+de credenciais para HTTP também permanece pendente, e headers de autenticação configurados
+diretamente são bloqueados.
+
+## Estado implementado na Fase 4 — Integração Rakazo
+
+`AgentGateway` inicia tarefas através do fluxo interno existente. O agente executa em sua thread
+privada e isolada; o resultado volta ao Chief pelo trigger nativo `helper_result`, fica persistido
+como mensagem/Run e pode ser recuperado após reinício. A finalização acorda o workflow no processo
+ativo e também deixa `workflow.continue` como recuperação durável. O workflow só conclui o nó do
+Chief depois de receber a resposta consolidada; tarefas selecionadas, enviadas, aceitas e concluídas
+são estados distintos.
+
+O `Context Builder` monta inputs com os dados completos do trigger e dos outputs não vazios de todos
+os ancestrais, cada um acompanhado de ID, tipo e nome do nó de origem. O agente não precisa conhecer
+nomes de propriedades nem receber expressões escritas pelo usuário. `Instructions`, `Additional
+Context` e `Expected Output` definem a tarefa; `inputMapping` é opcional e mantido para compatibilidade
+com workflows existentes. Outputs de texto e JSON ficam persistidos no output do nó.
+
+O roster do Chief contém apenas agentes acessíveis no Space da execução. Para nós Agent ligados
+diretamente à saída do Chief, o scheduler compara o `agentId` configurado no nó com os IDs presentes
+nas delegações reais (`delegations`) do output do Chief. O ramo correspondente ao agente selecionado
+fica pronto; os outros são marcados `SKIPPED`. Se o Chief delegar intencionalmente tarefas distintas
+a dois agentes conectados, ambos os ramos são ativados. O scheduler não interpreta menções de nomes
+em texto livre como autorização para disparar um agente.
+
+O ID da tarefa e do Run ficam correlacionados ao node e ao WorkflowRun. Nonces determinísticos
+preservam idempotência na recuperação. Cancelamento, timeout, retries, permissões e execução usam
+os mecanismos existentes do Rakazo. Threads de workflow são privadas ao usuário e pertencem ao mesmo
+Space; a autorização de origem só permite a cadeia entre bots que se inicia numa solicitação de
+workflow do mesmo usuário. A memória privada de cada bot não é compartilhada com o Chief.
+
+O painel de execução apresenta estado por agente, IDs de tarefa, resposta individual, duração e
+erros. A implementação tem testes unitários para contexto, roteamento por delegação, colaboração,
+permissões e recuperação; a integração PostgreSQL/live permanece pendente quando não houver um
+ambiente com banco, bots e modelos configurados para repetir o fluxo completo.
 
 ## Riscos técnicos e controles
 
@@ -200,7 +237,7 @@ Ainda não executam: bots/agentes, Webhook/Schedule/Git triggers, Shell, Docker,
 | Sandbox existente não isola bots entre si    | `docs/computer-runtime.md` diz que Team bots compartilham usuário do SO, workspace e shell; organização de diretório não é fronteira de segurança. | Não tratar Computer de equipe como isolação para jobs não confiáveis. Avaliar sandbox efêmero dedicado e política de rede antes do node Shell. |
 | Vazamento de secrets em definição ou logs    | Definição, outputs e erro podem chegar ao canvas e ao histórico.                                                                                   | Referências de secret somente; redaction antes de persistir/publicar; outputs com limites e classificação; permissões mínimas.                 |
 | Reexecução de efeitos externos               | Entrega é pelo menos uma vez e processo pode morrer depois do efeito e antes do commit.                                                            | Chaves idempotentes por node/attempt, ledger de efeitos e recuperação conservadora de estado incerto.                                          |
-| Mistura de contexto humano e workflow de bot | Bot pode usar thread compartilhada ou privada e ter contexto/memória persistentes.                                                                 | Definir ownership e thread dedicada antes do Agent Node; propagar actor e Space; reutilizar autorização atual.                                 |
+| Mistura de contexto humano e workflow de bot | Bot pode usar thread compartilhada ou privada e ter contexto/memória persistentes.                                                                 | Workflow usa thread helper privada, propaga actor/Space e retorna apenas o resultado explícito da tarefa delegada.                           |
 | RLS não aplicado por engano                  | O banco aplica isolamento tenant através de transação/contexto.                                                                                    | Toda query de usuário em `runAsTenant`; operações sistêmicas explícitas e auditáveis; testes Postgres de acesso cruzado.                       |
 | Promessa de Chief exclusivo não suportada    | Não existe entidade/tipo/invariante de Chief por Space.                                                                                            | Não mostrar nem aceitar Chief como garantido até uma mudança de domínio própria.                                                               |
 | Duplicar triggers de Routine                 | Rotinas já possuem cron, webhook e eventos GitHub para disparar agente.                                                                            | Mapear cada evento existente; compartilhar primitives compatíveis e definir ownership, sem dois triggers ativos para o mesmo contrato.         |
