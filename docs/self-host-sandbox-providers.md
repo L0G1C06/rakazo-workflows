@@ -83,10 +83,12 @@ Native file reads and workspace exports are limited to 8 MiB per file. A larger 
   or Linux through the native bridge. Bots can read/change local files and launch installed apps
   through OS commands, subject to your account and OS permissions. Portable file tools and
   checkpoints remain scoped to bot workspaces; use commands for other local folders. On macOS and
-  Windows, the owner's own chats also get the paired-computer screen tools through the same bridge,
-  with the same per-app approval; routines and other people's messages do not. Permission is
-  remembered locally and can be revoked from the app menu. Only enable this for a trusted personal instance: every bot on that instance can use
-  your account’s permissions.
+  Windows, the owner's own chats also get shell and screen tools through the same bridge. Enabling
+  local computer access is the owner's consent for shell commands; screen control still asks for
+  approval per app. Manual workflows can use the owner's computer too; scheduled workflows and
+  other people's messages cannot. Permission is remembered locally and can be revoked from the app
+  menu. Only enable this for a trusted personal instance: every bot on that instance can use your
+  account's permissions.
 - **Desktop provider** (`SANDBOX_PROVIDER=desktop`) runs commands directly on the API/worker host,
   with only a minimal shell environment (no server secrets). The API and worker refuse it unless
   `NODE_ENV` is `development` or `test`, so a production server never runs bot commands on itself.

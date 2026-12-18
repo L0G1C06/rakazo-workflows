@@ -1,12 +1,15 @@
 import { Trans } from "@lingui/react/macro";
-import type { WorkflowNodeConfigMap, WorkflowNodeType } from "@rakazo/contracts";
+import type {
+  WorkflowNodeConfigMap,
+  WorkflowNodeLibraryType,
+  WorkflowNodeType,
+} from "@rakazo/contracts";
 import type { LucideIcon } from "lucide-react";
 import {
   Bot,
   CalendarClock,
   CheckCircle2,
   CircleHelp,
-  Container,
   GitBranch,
   GitFork,
   GitMerge,
@@ -14,10 +17,9 @@ import {
   MousePointer2,
   ScanEye,
   Split,
-  Terminal,
-  TestTubeDiagonal,
   Timer,
   UserRoundCheck,
+  WandSparkles,
   Webhook,
 } from "lucide-react";
 
@@ -39,7 +41,7 @@ type WorkflowNodeFieldControl =
   | "bot"
   | "json";
 
-type WorkflowNodeField<K extends WorkflowNodeType> = {
+type WorkflowNodeField<K extends WorkflowNodeLibraryType> = {
   key: Extract<keyof WorkflowNodeConfigMap[K], string>;
   control: WorkflowNodeFieldControl;
   options?: readonly { value: string; label: string }[];
@@ -47,7 +49,7 @@ type WorkflowNodeField<K extends WorkflowNodeType> = {
   max?: number;
 };
 
-type WorkflowNodeDefinition<K extends WorkflowNodeType> = {
+type WorkflowNodeDefinition<K extends WorkflowNodeLibraryType> = {
   type: K;
   category: WorkflowNodeCategory;
   label: string;
@@ -56,7 +58,7 @@ type WorkflowNodeDefinition<K extends WorkflowNodeType> = {
   fields: readonly WorkflowNodeField<K>[];
 };
 
-function defineNode<K extends WorkflowNodeType>(definition: WorkflowNodeDefinition<K>) {
+function defineNode<K extends WorkflowNodeLibraryType>(definition: WorkflowNodeDefinition<K>) {
   return definition;
 }
 
@@ -212,40 +214,6 @@ export const WORKFLOW_NODE_REGISTRY = {
       { key: "timeoutSeconds", control: "number", min: 1, max: 300 },
     ],
   }),
-  "executor.shell_command": defineNode({
-    type: "executor.shell_command",
-    category: "Executors",
-    label: "Shell Command",
-    icon: Terminal,
-    defaultConfig: { command: "", workingDirectory: "." },
-    fields: [
-      { key: "command", control: "textarea" },
-      { key: "workingDirectory", control: "text" },
-    ],
-  }),
-  "executor.docker_build": defineNode({
-    type: "executor.docker_build",
-    category: "Executors",
-    label: "Docker Build",
-    icon: Container,
-    defaultConfig: { contextPath: ".", dockerfile: "Dockerfile", image: "" },
-    fields: [
-      { key: "contextPath", control: "text" },
-      { key: "dockerfile", control: "text" },
-      { key: "image", control: "text" },
-    ],
-  }),
-  "executor.test_runner": defineNode({
-    type: "executor.test_runner",
-    category: "Executors",
-    label: "Test Runner",
-    icon: TestTubeDiagonal,
-    defaultConfig: { command: "pnpm test", workingDirectory: "." },
-    fields: [
-      { key: "command", control: "textarea" },
-      { key: "workingDirectory", control: "text" },
-    ],
-  }),
   "logic.if_else": defineNode({
     type: "logic.if_else",
     category: "Logic",
@@ -264,6 +232,14 @@ export const WORKFLOW_NODE_REGISTRY = {
       { key: "expression", control: "textarea" },
       { key: "caseValues", control: "textarea" },
     ],
+  }),
+  "logic.transform": defineNode({
+    type: "logic.transform",
+    category: "Logic",
+    label: "Transform",
+    icon: WandSparkles,
+    defaultConfig: { mapping: {} },
+    fields: [{ key: "mapping", control: "json" }],
   }),
   "logic.parallel": defineNode({
     type: "logic.parallel",
@@ -329,7 +305,7 @@ export const WORKFLOW_NODE_REGISTRY = {
     defaultConfig: { instructions: "" },
     fields: [{ key: "instructions", control: "textarea" }],
   }),
-} satisfies { [K in WorkflowNodeType]: WorkflowNodeDefinition<K> };
+} satisfies { [K in WorkflowNodeLibraryType]: WorkflowNodeDefinition<K> };
 
 export function getWorkflowNodeLabel(type: WorkflowNodeType) {
   switch (type) {
@@ -350,15 +326,15 @@ export function getWorkflowNodeLabel(type: WorkflowNodeType) {
     case "executor.http_request":
       return <Trans>HTTP Request</Trans>;
     case "executor.shell_command":
-      return <Trans>Shell Command</Trans>;
     case "executor.docker_build":
-      return <Trans>Docker Build</Trans>;
     case "executor.test_runner":
-      return <Trans>Test Runner</Trans>;
+      return <Trans>Removed command node</Trans>;
     case "logic.if_else":
       return <Trans>If / Else</Trans>;
     case "logic.switch":
       return <Trans>Switch</Trans>;
+    case "logic.transform":
+      return <Trans>Transform</Trans>;
     case "logic.parallel":
       return <Trans>Parallel</Trans>;
     case "logic.merge":
@@ -408,20 +384,12 @@ export function getWorkflowNodeFieldLabel(type: WorkflowNodeType, key: string) {
       return <Trans>Request body (JSON)</Trans>;
     case "timeoutSeconds":
       return <Trans>Timeout in seconds</Trans>;
-    case "command":
-      return <Trans>Command</Trans>;
-    case "workingDirectory":
-      return <Trans>Working directory</Trans>;
-    case "contextPath":
-      return <Trans>Build context</Trans>;
-    case "dockerfile":
-      return <Trans>Dockerfile</Trans>;
-    case "image":
-      return <Trans>Image tag</Trans>;
     case "expression":
       return <Trans>Expression</Trans>;
     case "caseValues":
       return <Trans>Case values, one per line</Trans>;
+    case "mapping":
+      return <Trans>Output mapping (JSON)</Trans>;
     case "branches":
       return <Trans>Number of branches</Trans>;
     case "mode":

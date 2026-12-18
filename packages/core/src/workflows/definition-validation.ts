@@ -1,5 +1,9 @@
 import type { WorkflowDefinition, WorkflowEdge, WorkflowNode } from "@rakazo/contracts";
-import { WorkflowDefinitionSchema, workflowNodePorts } from "@rakazo/contracts";
+import {
+  LEGACY_WORKFLOW_COMMAND_NODE_TYPES,
+  WorkflowDefinitionSchema,
+  workflowNodePorts,
+} from "@rakazo/contracts";
 import { Cron } from "croner";
 
 const TRIGGER_TYPES = new Set([
@@ -16,10 +20,12 @@ const PUBLISHABLE_NODE_TYPES = new Set([
   "executor.http_request",
   "logic.if_else",
   "logic.switch",
+  "logic.transform",
   "logic.parallel",
   "logic.merge",
   "logic.wait",
 ]);
+const REMOVED_COMMAND_NODE_TYPES = new Set<string>(LEGACY_WORKFLOW_COMMAND_NODE_TYPES);
 
 export function validateWorkflowDefinition(value: unknown, requireComplete = false): string[] {
   const parsed = WorkflowDefinitionSchema.safeParse(value);
@@ -35,6 +41,8 @@ export function validateWorkflowDefinition(value: unknown, requireComplete = fal
     if (nodes.has(node.id)) issues.push("Workflow has duplicate node IDs");
     nodes.set(node.id, node);
     indegree.set(node.id, 0);
+    if (REMOVED_COMMAND_NODE_TYPES.has(node.type))
+      issues.push("Workflow contains removed command nodes; remove them before saving or publishing");
     if (requireComplete) validateNodeConfiguration(node, issues);
   }
 
@@ -67,7 +75,13 @@ export function validateWorkflowDefinition(value: unknown, requireComplete = fal
     issues.push("Add at least one node before publishing");
   if (requireComplete && !definition.nodes.some((node) => TRIGGER_TYPES.has(node.type)))
     issues.push("Add a trigger before publishing");
-  if (requireComplete && definition.nodes.some((node) => !PUBLISHABLE_NODE_TYPES.has(node.type)))
+  if (
+    requireComplete &&
+    definition.nodes.some(
+      (node) =>
+        !PUBLISHABLE_NODE_TYPES.has(node.type) && !REMOVED_COMMAND_NODE_TYPES.has(node.type),
+    )
+  )
     issues.push("Workflow contains nodes without execution support");
 
   const ready = [...indegree].filter(([, count]) => count === 0).map(([id]) => id);
@@ -92,6 +106,9 @@ function validateNodeConfiguration(node: WorkflowNode, issues: string[]) {
     case "logic.parallel":
     case "logic.merge":
     case "logic.wait":
+    case "executor.shell_command":
+    case "executor.docker_build":
+    case "executor.test_runner":
       return;
     case "trigger.webhook":
       if (!/^\/[A-Za-z0-9/_-]+$/.test(node.config.path))
@@ -130,16 +147,6 @@ function validateNodeConfiguration(node: WorkflowNode, issues: string[]) {
       }
       return;
     }
-    case "executor.shell_command":
-      if (!node.config.command.trim()) issues.push("Shell Command needs a command");
-      return;
-    case "executor.docker_build":
-      if (!node.config.contextPath.trim() || !node.config.dockerfile.trim())
-        issues.push("Docker Build needs a context path and Dockerfile");
-      return;
-    case "executor.test_runner":
-      if (!node.config.command.trim()) issues.push("Test Runner needs a command");
-      return;
     case "logic.if_else":
       if (!node.config.expression.trim()) issues.push("If / Else needs an expression");
       return;
@@ -153,6 +160,10 @@ function validateNodeConfiguration(node: WorkflowNode, issues: string[]) {
       if (new Set(cases).size !== cases.length) issues.push("Switch case values must be unique");
       return;
     }
+    case "logic.transform":
+      if (Object.keys(node.config.mapping).length === 0)
+        issues.push("Transform needs at least one output field");
+      return;
     case "human.approval":
       if (!node.config.message.trim()) issues.push("Approval needs a message");
       return;

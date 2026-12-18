@@ -3,7 +3,7 @@ import { bootstrapUserSpace, createDb, runAsSystem, runAsTenant } from "@rakazo/
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { RunContext } from "../../runs/assembly/run-context.js";
 import { userComputerGate } from "../../runs/tools/run-tools-user-computer.js";
-import { withHostComputerScreen } from "./host-computer-device.js";
+import { withHostComputerAccess } from "./host-computer-device.js";
 
 const databaseUrl = process.env.VERIFY_DATABASE === "1" ? process.env.DATABASE_URL : undefined;
 const token = "ab".repeat(32);
@@ -148,7 +148,7 @@ describe.skipIf(!databaseUrl)("host computer allow in this space", () => {
   }
 
   function gate() {
-    const devices = withHostComputerScreen(undefined, {
+    const devices = withHostComputerAccess(undefined, {
       prisma,
       sandboxKind: "docker",
       url: "http://127.0.0.1:9",

@@ -69,7 +69,7 @@ import {
   stripeBillingConfigFromEnv,
   UserDevices,
   verifyModelServesAgents,
-  withHostComputerScreen,
+  withHostComputerAccess,
 } from "@rakazo/adapters";
 import { createAuth, emailCopyAvailable, isBlockedAuthPath } from "@rakazo/auth";
 import type { ModelCredential } from "@rakazo/contracts";
@@ -538,10 +538,10 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   });
   // One cache serves models.list, selection checks and run model resolution: a list warms runs.
   const codexCatalog = new CodexCatalogCache();
-  // The computers bots may reach: paired desktops, and this server's own screen when it has one.
+  // The computers bots may reach: paired desktops, and this server's own computer when enabled.
   const botUserDevices =
     userDevicesOverride ??
-    withHostComputerScreen(userDevices, {
+    withHostComputerAccess(userDevices, {
       prisma,
       sandboxKind: env.sandboxProvider,
       url: env.sandboxOptions.hostComputerUrl,

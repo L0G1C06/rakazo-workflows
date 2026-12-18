@@ -62,7 +62,7 @@ import {
   startServerFoundation,
   UserDevices,
   userDeviceForwardSecret,
-  withHostComputerScreen,
+  withHostComputerAccess,
   withRunWorker,
 } from "@rakazo/adapters";
 import { emailCopyAvailable } from "@rakazo/auth/email-copy";
@@ -258,7 +258,7 @@ async function main() {
       : undefined,
     cloudAgent,
     // Device sockets live in an API process; the worker forwards to whichever one holds it.
-    userDevices: withHostComputerScreen(
+    userDevices: withHostComputerAccess(
       parseEnvFlag("USER_DEVICES_ENABLED", process.env.USER_DEVICES_ENABLED, true)
         ? new UserDevices({
             prisma,

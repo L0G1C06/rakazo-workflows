@@ -1,6 +1,16 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { WorkflowNode, WorkflowNodeExecution, WorkflowNodeType } from "@rakazo/contracts";
-import { WorkflowNodeSchema, WorkflowNodeTypeSchema, workflowNodePorts } from "@rakazo/contracts";
+import type {
+  WorkflowNode,
+  WorkflowNodeExecution,
+  WorkflowNodeLibraryType,
+  WorkflowNodeType,
+} from "@rakazo/contracts";
+import {
+  WorkflowNodeLibraryTypeSchema,
+  WorkflowNodeSchema,
+  workflowNodeDefaultTimeoutSeconds,
+  workflowNodePorts,
+} from "@rakazo/contracts";
 import {
   Button,
   Checkbox,
@@ -25,7 +35,7 @@ import {
   SelectionMode,
   useReactFlow,
 } from "@xyflow/react";
-import { Copy, Plus, Trash2 } from "lucide-react";
+import { CircleHelp, Copy, Plus, Trash2 } from "lucide-react";
 import type { DragEvent, ReactNode } from "react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Notice } from "../../components/Notice";
@@ -102,7 +112,7 @@ export function StudioSelectionActions({
 export function NodeLibrary({
   onAdd,
 }: {
-  onAdd: (type: WorkflowNodeType, position?: { x: number; y: number }) => void;
+  onAdd: (type: WorkflowNodeLibraryType, position?: { x: number; y: number }) => void;
 }) {
   const { t } = useLingui();
   const [search, setSearch] = useState("");
@@ -123,7 +133,7 @@ export function NodeLibrary({
   });
   const categories = category === "all" ? WORKFLOW_NODE_CATEGORIES : [category];
 
-  function startDrag(type: WorkflowNodeType, event: DragEvent<HTMLButtonElement>) {
+  function startDrag(type: WorkflowNodeLibraryType, event: DragEvent<HTMLButtonElement>) {
     event.dataTransfer.setData(NODE_LIBRARY_DRAG_TYPE, type);
     event.dataTransfer.effectAllowed = "copy";
   }
@@ -215,7 +225,7 @@ export function WorkflowInspector({
     ...botOptions,
     enabled: Boolean(selectedNode && isBotNode(selectedNode)),
   });
-  const nodeFields = selectedNode ? WORKFLOW_NODE_REGISTRY[selectedNode.type].fields : [];
+  const nodeFields = selectedNode ? (WORKFLOW_NODE_REGISTRY[selectedNode.type]?.fields ?? []) : [];
   const optionLabels: Record<string, string> = {
     pull_request: t`Pull request`,
     issue: t`Issue`,
@@ -387,7 +397,10 @@ export function WorkflowInspector({
                   <ExecutionNumberField
                     id={`${nodeNameId}-timeout`}
                     label={t`Node timeout in seconds`}
-                    value={selectedNode.execution?.timeoutSeconds ?? 30}
+                    value={
+                      selectedNode.execution?.timeoutSeconds ??
+                      workflowNodeDefaultTimeoutSeconds(selectedNode.type)
+                    }
                     min={1}
                     max={300}
                     onChange={(value) =>
@@ -525,7 +538,9 @@ function updateExecution(
   const current = {
     timeoutSeconds:
       node.execution?.timeoutSeconds ??
-      (node.type === "executor.http_request" ? node.config.timeoutSeconds : 30),
+      (node.type === "executor.http_request"
+        ? node.config.timeoutSeconds
+        : workflowNodeDefaultTimeoutSeconds(node.type)),
     maxAttempts: node.execution?.maxAttempts ?? 1,
     retryDelaySeconds: node.execution?.retryDelaySeconds ?? 1,
   };
@@ -541,6 +556,7 @@ function isWorkflowNodeExecutable(type: WorkflowNodeType) {
     "executor.http_request",
     "logic.if_else",
     "logic.switch",
+    "logic.transform",
     "logic.parallel",
     "logic.merge",
     "logic.wait",
@@ -589,7 +605,7 @@ export function WorkflowCanvas({
   executionStatuses?: ReadonlyMap<string, WorkflowNodeExecution["status"]>;
   onSelectionChange: (nodes: WorkflowCanvasNode[], edges: WorkflowCanvasEdge[]) => void;
   onEditorChange: (state: WorkflowEditorState, recordHistory?: boolean) => void;
-  onAddNode: (type: WorkflowNodeType, position?: { x: number; y: number }) => void;
+  onAddNode: (type: WorkflowNodeLibraryType, position?: { x: number; y: number }) => void;
 }) {
   const { t } = useLingui();
   const { screenToFlowPosition } = useReactFlow<WorkflowCanvasNode, WorkflowCanvasEdge>();
@@ -633,7 +649,7 @@ export function WorkflowCanvas({
   function onDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     const draggedType = event.dataTransfer.getData(NODE_LIBRARY_DRAG_TYPE);
-    const parsedType = WorkflowNodeTypeSchema.safeParse(draggedType);
+    const parsedType = WorkflowNodeLibraryTypeSchema.safeParse(draggedType);
     if (!parsedType.success) return;
     onAddNode(parsedType.data, screenToFlowPosition({ x: event.clientX, y: event.clientY }));
   }
@@ -764,7 +780,7 @@ function WorkflowCanvasNodeView({ data, selected }: NodeProps<WorkflowCanvasNode
   const { t } = useLingui();
   const workflowNode = data.workflowNode;
   const definition = WORKFLOW_NODE_REGISTRY[workflowNode.type];
-  const Icon = definition.icon;
+  const Icon = definition?.icon ?? CircleHelp;
   const ports = workflowNodePorts(workflowNode);
   const title = workflowNode.name || getWorkflowNodeLabel(workflowNode.type);
   const executionStatus = data.executionStatus;
@@ -791,7 +807,7 @@ function WorkflowCanvasNodeView({ data, selected }: NodeProps<WorkflowCanvasNode
         <span className="min-w-0">
           <span className="block truncate text-body-sm font-medium">{title}</span>
           <span className="block text-caption text-muted-foreground">
-            {categoryReactLabel(definition.category)}
+            {definition ? categoryReactLabel(definition.category) : <Trans>Removed</Trans>}
           </span>
         </span>
       </div>

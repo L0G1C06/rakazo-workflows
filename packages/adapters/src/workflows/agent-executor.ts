@@ -1,5 +1,9 @@
 import type { AgentExecutionInput, AgentExecutionOutput } from "@rakazo/contracts";
-import { AgentExecutionOutputSchema, AgentTaskReferenceSchema } from "@rakazo/contracts";
+import {
+  AgentExecutionOutputSchema,
+  AgentTaskReferenceSchema,
+  workflowNodeDefaultTimeoutSeconds,
+} from "@rakazo/contracts";
 import type { WorkflowExecutorOverrides, WorkflowNodeExecutorContext } from "@rakazo/core";
 import { resolveWorkflowValue, WorkflowRetryableError } from "@rakazo/core";
 import type { AgentGateway } from "./agent-gateway.js";
@@ -71,7 +75,8 @@ export function createRakazoAgentExecutors(gateway: AgentGateway): WorkflowExecu
         },
         context.signal,
       );
-      const timeoutSeconds = node.execution?.timeoutSeconds ?? 30;
+      const timeoutSeconds =
+        node.execution?.timeoutSeconds ?? workflowNodeDefaultTimeoutSeconds(node.type);
       return {
         output: outputRecord(output),
         agentRunId: output.reference.runId,

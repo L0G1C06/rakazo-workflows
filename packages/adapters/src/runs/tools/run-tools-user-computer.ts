@@ -5,6 +5,7 @@ import { redactSecrets } from "@rakazo/core";
 import { sandboxCommandTimeoutMs } from "@rakazo/core/node/sandbox-command";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { internalAgentToolResult } from "../../approvals/approval-effect.js";
+import { HOST_COMPUTER_DEVICE_ID } from "../../computers/host/host-computer-device.js";
 import type { HostComputerEnvironment } from "../../computers/host/host-computer-protocol.js";
 import { nativeShellCommandArgv } from "../../computers/host/native-shell.js";
 import {
@@ -51,7 +52,7 @@ export {
 export type UserComputerState = "paired" | "unpaired" | undefined;
 
 const USER_COMPUTER_UNAVAILABLE =
-  'The user\'s computer is not connected. If the task needs it, ask them to open the Rakazo desktop app and turn on "Let bots use this computer" in its settings.';
+  'The user\'s computer is not connected. Ask them to open the Rakazo desktop app and wait for it to connect; if access is off, turn on "Let bots use this computer" in its settings.';
 
 /**
  * Whose own computer this run may reach: the bot owner's, when their own message started it or it
@@ -75,13 +76,14 @@ export function userComputerOwner(input: {
 }
 
 /**
- * The user's own computer asks a person first in Ask and Auto, whatever the rules allow, until they
- * choose "Allow in this space"; Never ask runs it, since pairing was consent, and a block refuses it. These tools run
- * only in the user's own runs (see userComputerOwner), so any effect of them past "intended" in
- * this space traces back to that approval. Removing every paired computer ends it, so pairing again
- * asks again. Screen control is approved per app. A routine runs unattended, so once it has read
- * outside content, such as a fetched page, every call asks again whatever the mode or earlier
- * approvals. The owner's own computer output does not count, so a routine can take several steps.
+ * Paired computers ask a person first in Ask and Auto, until they choose "Allow in this space";
+ * Never ask runs them, since pairing was consent, and a block refuses them. The Electron host
+ * computer's local access dialog already grants shell access. These tools run only in the user's
+ * own runs (see userComputerOwner), so any effect past "intended" in this space traces back to that
+ * consent. Removing every paired computer ends it, so pairing again asks again. Screen control is
+ * approved per app. A routine runs unattended, so once it has read outside content, such as a
+ * fetched page, every call asks again whatever the mode or earlier approvals. The owner's own
+ * computer output does not count, so a routine can take several steps.
  */
 export async function userComputerGate(
   ctx: RunContext,
@@ -92,6 +94,13 @@ export async function userComputerGate(
 ): Promise<"deny" | "allow" | "ask"> {
   if (blocked) return "deny";
   if (ctx.run.trigger === "routine" && (await isRunTaintedBeyondOwnComputer(ctx))) return "ask";
+  if (name === USER_COMPUTER_SHELL_TOOL && ctx.thread.id.startsWith("workflow:"))
+    return (await workflowComputerId(ctx, args)) ? "allow" : "ask";
+  // Enabling the desktop host already requires the owner to approve access to commands, files,
+  // and apps in the Electron dialog. Honor that explicit grant for this computer's shell.
+  if (name === USER_COMPUTER_SHELL_TOOL && (await hasWorkflowHostConsent(ctx, args)))
+    return "allow";
+  if (name === USER_COMPUTER_SHELL_TOOL && (await hasHostShellConsent(ctx, args))) return "allow";
   // Pairing the desktop was the owner's consent; Never ask does not ask again.
   if (mode === "never") return "allow";
   const { deps, run } = ctx;
@@ -108,6 +117,39 @@ export async function userComputerGate(
   const app = userComputerAppName(args.app).toLowerCase();
   if (!app) return "ask";
   return (await screenApprovalId(deps.prisma, run, pairedSince, app)) ? "allow" : "ask";
+}
+
+async function workflowComputerId(ctx: RunContext, args: Record<string, unknown>) {
+  if (!ctx.thread.id.startsWith("workflow:")) return undefined;
+  const target = requestedComputer(args);
+  if (target.error) return undefined;
+  const owner = ctx.source.userComputerOwner;
+  const devices = ctx.deps.userDevices;
+  if (!owner || !devices) return undefined;
+  try {
+    const computer = await devices.connected(owner, target.computerId);
+    return computer && !computer.screenOnly ? computer.deviceId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function hasHostShellConsent(ctx: RunContext, args: Record<string, unknown>) {
+  const owner = ctx.source.userComputerOwner;
+  const devices = ctx.deps.userDevices;
+  if (!owner || !devices) return false;
+  const target = requestedComputer(args);
+  if (target.error) return false;
+  const computers = await bestEffort("list computers for host shell consent", devices.list(owner));
+  if (!computers) return false;
+  const shellComputers = computers.filter((computer) => !computer.screenOnly);
+  const selected = target.computerId
+    ? shellComputers.filter((computer) => computer.deviceId === target.computerId)
+    : shellComputers.length === 1
+      ? shellComputers
+      : [];
+  if (selected.length !== 1 || selected[0]?.deviceId !== HOST_COMPUTER_DEVICE_ID) return false;
+  return Boolean(await devices.pairedSince(owner, HOST_COMPUTER_DEVICE_ID));
 }
 
 function computerApprovalWhere(run: { userId: string; spaceId: string }, pairedSince: Date) {
@@ -242,6 +284,16 @@ export async function userComputerCallRefusal(
   | { reason: "user_computer_invalid_arguments" | "user_computer_unsupported"; message: string }
   | undefined
 > {
+  if (
+    name === USER_COMPUTER_SHELL_TOOL &&
+    ctx.thread.id.startsWith("workflow:") &&
+    !(await workflowComputerId(ctx, args))
+  )
+    return {
+      reason: "user_computer_unsupported",
+      message:
+        'The workflow cannot reach an authorized computer. Open the Rakazo desktop app, wait for it to connect, confirm "Let bots use this computer" is enabled, then retry.',
+    };
   const actions = name === USER_COMPUTER_ACT_TOOL ? parseScreenActions(args.actions) : undefined;
   if (typeof actions === "string")
     return { reason: "user_computer_invalid_arguments", message: actions };
@@ -339,7 +391,8 @@ export async function userComputerShell(ctx: RunContext, call: ToolCall) {
   const { bot, runId } = ctx;
   const target = requestedComputer(call.args);
   if (target.error) return call.finish({ error: target.error });
-  const connected = await connectedUserComputer(ctx, target.computerId);
+  const computerId = target.computerId ?? (await workflowComputerId(ctx, call.args));
+  const connected = await connectedUserComputer(ctx, computerId);
   if (!connected)
     return call.finish({
       error: target.computerId ? TARGET_UNAVAILABLE : USER_COMPUTER_UNAVAILABLE,

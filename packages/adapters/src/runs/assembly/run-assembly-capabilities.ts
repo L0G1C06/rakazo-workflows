@@ -256,6 +256,14 @@ export async function startTurnModel(
 
 export type StartedTurnModel = NonNullable<Awaited<ReturnType<typeof startTurnModel>>>;
 
+function isWorkflowAgentThread(thread: { id: string }) {
+  return thread.id.startsWith("workflow:");
+}
+
+function workflowRunIdForThread(thread: { id: string }) {
+  return /^workflow:([^:]+):/.exec(thread.id)?.[1];
+}
+
 export async function prepareRunComputer(
   hold: RunHold,
   parts: {
@@ -326,7 +334,13 @@ export async function prepareRunComputer(
   );
   const computerKind =
     (await deps.sandbox.provisionKind?.(storedComputer.homeKey)) ?? storedComputer.kind;
-  const computerAvailable = !computerOff && !sandboxKindCapabilities(computerKind).unavailable;
+  const computerCapabilities = sandboxKindCapabilities(computerKind);
+  const computerAvailable =
+    (!isWorkflowAgentThread(parts.records.conversationThread) ||
+      (!computerCapabilities.runsOnUserMachine &&
+        computerCapabilities.serverHomeMount === "never")) &&
+    !computerOff &&
+    !computerCapabilities.unavailable;
   const workspaceCheckpoint = createRunWorkspaceCheckpoint(
     async () => {
       // A save would close the browsers on the user who has the screen.
@@ -490,7 +504,7 @@ export async function resolveRunCapabilities(
   const { people } = parts.thread;
   const { credential, resolved, runModelId, runModelProvider, scripted, thinkingLevel } =
     parts.model;
-  const { computerAvailable, graphical, modelSeesImages } = parts.computer;
+  const { computerAvailable, computerKind, graphical, modelSeesImages } = parts.computer;
   const groupContext = conversationThread.groupId
     ? await loadGroupContext(
         deps.prisma,
@@ -610,6 +624,14 @@ export async function resolveRunCapabilities(
   const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
   const pageBrowserAllowed = graphical && browser.describe().capabilities.page && !heldForTakeover;
   const disabledBuiltinTools = disabledBuiltinToolSet(bot.disabledBuiltinTools);
+  const workflowComputerCapabilities = sandboxKindCapabilities(computerKind);
+  if (
+    isWorkflowAgentThread(conversationThread) &&
+    !workflowComputerCapabilities.terminal &&
+    !workflowComputerCapabilities.nativeShell
+  ) {
+    disabledBuiltinTools.add("shell");
+  }
   const replyMode = runReplyMode(run.trigger, bot.replyMode, disabledBuiltinTools);
   const emailName = deps.inboundEmailDomain
     ? await deps.prisma.botEmailAddress.findUnique({
@@ -626,18 +648,31 @@ export async function resolveRunCapabilities(
     run.trigger !== "bot_message" &&
     !conversationThread.groupId &&
     !nonOwnerChatRun;
-  const userComputerOwnerId = userComputerOwner({
-    trigger: conversationRun.trigger,
-    sourceRole: (origin?.sourceMessage ?? sourceMessage)?.role,
-    messagingChannelRun: nonOwnerChatRun,
-    runUserId: run.userId,
-    botUserId: bot.userId,
-    // Keep the approved run isolated from new skill text even when that match
-    // turns the device switch off. The settings view checks the same fingerprint.
-    ownerComputerRoutine:
-      parts.records.ownerComputerRoutine &&
-      routineComputerFingerprint(parts.records.task.prompt, parts.records.agentSkills) !== null,
-  });
+  const workflowRunId = workflowRunIdForThread(conversationThread);
+  const workflowRun = workflowRunId
+    ? await deps.prisma.workflowRun.findFirst({
+        where: { id: workflowRunId, spaceId: run.spaceId, triggeredByUserId: run.userId },
+        select: { triggerSource: true },
+      })
+    : null;
+  // The gateway starts an internal `user` run even for scheduled workflows; use the real trigger
+  // before making the user's paired computer available to it.
+  const userComputerAllowed =
+    !isWorkflowAgentThread(conversationThread) || workflowRun?.triggerSource === "manual";
+  const userComputerOwnerId = userComputerAllowed
+    ? userComputerOwner({
+        trigger: conversationRun.trigger,
+        sourceRole: (origin?.sourceMessage ?? sourceMessage)?.role,
+        messagingChannelRun: nonOwnerChatRun,
+        runUserId: run.userId,
+        botUserId: bot.userId,
+        // Keep the approved run isolated from new skill text even when that match
+        // turns the device switch off. The settings view checks the same fingerprint.
+        ownerComputerRoutine:
+          parts.records.ownerComputerRoutine &&
+          routineComputerFingerprint(parts.records.task.prompt, parts.records.agentSkills) !== null,
+      })
+    : undefined;
   let userComputer: UserComputerState;
   let userComputerShell = false;
   let userComputerScreen = false;
@@ -862,8 +897,8 @@ export async function selectRunTools(
       voiceCall,
       // Every member already got a message that names nobody, so a handoff only repeats it.
       disabledBuiltinTools: groupReplyOptional
-        ? [...(bot.disabledBuiltinTools ?? []), "handoff_to_bot"]
-        : bot.disabledBuiltinTools,
+        ? [...disabledBuiltinTools, "handoff_to_bot"]
+        : [...disabledBuiltinTools],
       fleetManagement: bot.fleetManagement,
       createBotsAllowed: await mayCreateBots(deps.prisma, run),
       hasTeammates: teammates.length > 0,
@@ -902,14 +937,15 @@ export async function selectRunTools(
     trigger: run.trigger,
     clientNonce: run.clientNonce,
   });
-  // Connector and MCP results are other services' text, which a routine with its owner's computer
-  // never reads (see selectBuiltinToolsForRun's ownPromptOnly).
-  const exposedConnectorTools = ownerComputerRoutine
-    ? []
-    : discovered.flatMap((tool) => {
-        const name = dispatchToolName(tool);
-        return name ? [{ ...tool, name }] : [];
-      });
+  // Workflow connectors can expose arbitrary command runners without a stable capability name.
+  // Connector and MCP results are also hidden from owner-computer routines.
+  const exposedConnectorTools =
+    ownerComputerRoutine || isWorkflowAgentThread(conversationThread)
+      ? []
+      : discovered.flatMap((tool) => {
+          const name = dispatchToolName(tool);
+          return name ? [{ ...tool, name }] : [];
+        });
   const strategicConnectorTools = filterStrategicInitiativeTools(exposedConnectorTools, {
     trigger: run.trigger,
     clientNonce: run.clientNonce,

@@ -8,12 +8,11 @@ import type { UserDevice, UserDeviceGateway } from "./user-device-protocol.js";
 export const HOST_COMPUTER_DEVICE_ID = "this-computer";
 
 /**
- * On the desktop app's own server, "Let bots use this computer" makes it every bot's computer.
- * This also offers its apps to the owner's own runs, through the same screen tools and per-app
- * approval as a paired computer. Its commands already run as the bot's computer, so only the
- * screen goes this way.
+ * On the desktop app's own server, "Let bots use this computer" grants owner's own runs access
+ * to its shell and screen. Shell uses the owner's explicit local grant; screen control keeps its
+ * per-app approval.
  */
-export function withHostComputerScreen(
+export function withHostComputerAccess(
   devices: UserDeviceGateway | undefined,
   options: { prisma: PrismaClient; sandboxKind: string; url?: string; token?: string },
 ): UserDeviceGateway | undefined {
@@ -55,7 +54,7 @@ export function withHostComputerScreen(
             deviceId: HOST_COMPUTER_DEVICE_ID,
             name: "This computer",
             platform: environment.platform,
-            screenOnly: true,
+            screenOnly: false,
           }
         : null;
     } catch {
@@ -82,7 +81,7 @@ export function withHostComputerScreen(
               name: "This computer",
               platform,
               connected: Boolean(local),
-              screenOnly: true,
+              screenOnly: false,
               bound: Boolean(local) && !paired.some((device) => device.bound),
             },
           ]
@@ -108,9 +107,12 @@ export function withHostComputerScreen(
         request.method !== "screenCheck" &&
         request.method !== "screenObserve" &&
         request.method !== "screenAct" &&
-        request.method !== "screenWatch"
+        request.method !== "screenWatch" &&
+        request.method !== "environment" &&
+        request.method !== "provision" &&
+        request.method !== "execute"
       )
-        throw new Error("Only screen control reaches this computer this way");
+        throw new Error("This computer only allows shell and screen access this way");
       if (!(await enabledSince())) throw new UserDeviceOfflineError();
       yield* host.stream<T>(request, signal);
     },

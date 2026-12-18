@@ -29,7 +29,7 @@ export interface UserDevice {
   deviceId: string;
   name: string;
   platform: string;
-  /** Only its screen is offered: commands there already run as the bot's own computer. */
+  /** Only its screen is offered; shell-capable computers omit this flag or set it to false. */
   screenOnly?: boolean;
 }
 

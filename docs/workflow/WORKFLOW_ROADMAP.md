@@ -7,7 +7,7 @@
 - API é responsável por identidade, autorização, validação e coordenação. UI envia intenções e mostra estado do servidor.
 - A definição publicada é versionada e imutável. Layout do canvas é dado auxiliar e não controla execução.
 - Operações iniciam no processo que recebeu o pedido. Persistência transacional, jobs com chave, leases/fences, handoff e Graphile Worker fornecem recuperação e entrega pelo menos uma vez.
-- Sem executar shell no processo da API. Nodes de comando permanecem bloqueados até existir uma política de sandbox/isolamento, limites e rede revisados.
+- Nodes diretos de comando foram removidos. Agentes executam shell no `SandboxProvider` isolado. Em Workflows manuais, também podem usar o computador pessoal quando o acesso local do Rakazo estiver habilitado; comandos no host respeitam esse consentimento e computadores pareados seguem os gates de aprovação. Workflows agendados e por evento não recebem acesso ao computador pessoal. Ferramentas de conectores arbitrários não são oferecidas aos agentes de Workflow.
 - Contratos e regras de domínio são compartilhados por web, Electron e mobile. O Studio é web/Electron; mobile oferece execução, estado e ações humanas com controles nativos quando apropriado.
 - Cada fase implementa trabalho real e não expõe resultados simulados como sucesso de produção.
 
@@ -45,7 +45,7 @@ Validação da fundação: checks de `contracts`, `core`, `db` e `api`; testes d
 
 1. `@xyflow/react` 13.1.0 foi fixado no web. O projeto usa React 19/Vite 8, compatíveis com React Flow 13 e seu uso de Zustand 5; estilos são carregados junto da rota lazy do Studio.
 2. Canvas, conexões e viewport são editados sobre a definição persistida; positions e viewport são salvos no campo `layout`, sem guardar estado transitório do canvas.
-3. O registro tipado da biblioteca oferece 19 tipos em cinco categorias: Triggers, AI Agents, Executors, Logic e Human Interaction. A biblioteca permite busca, filtro por categoria, clique e arraste para o canvas.
+3. O registro tipado organiza os tipos disponíveis em cinco categorias: Triggers, AI Agents, Executors, Logic e Human Interaction. A biblioteca permite busca, filtro por categoria, clique e arraste para o canvas.
 4. Cada tipo tem configuração Zod estrita, valores iniciais e campos próprios no Inspector. Referências a agentes/bots usam a lista real de bots acessível no Space e são revalidadas no servidor ao salvar, validar e publicar.
 5. Nodes são posicionados, selecionados, duplicados e removidos; conexões usam portas específicas para ramificações, são verificadas no editor contra portas/tipos/ciclos e revalidadas pelo servidor. O Manual Trigger mantém seu comportamento anterior.
 6. Definição tipada e layout seguem separados no contrato existente. Save e reload preservam tipo, configuração, conexões, posições e viewport, sem migração de banco.
@@ -101,18 +101,18 @@ Por esse motivo, a implementação está concluída, mas o aceite ponta a ponta 
 
 ### Fase 5 — Executors e lógica
 
-Ordem recomendada:
+Implementado nesta entrega:
 
-1. `If / Else`, transformação de dados tipada e `Merge`, após a semântica de portas/outputs estar estável.
-2. `Wait` persistido sem ocupar execução de worker.
-3. `HTTP Request` pelo transporte de rede aprovado, com defesa contra SSRF, timeouts, limites de resposta e referências de credenciais.
-4. `Test Runner` somente através de sandbox isolado e reprodutível.
-5. Shell e Docker Build depois da decisão explícita de isolamento. Usar `SandboxProvider` ou criar capacidade limitada no adapter existente; nunca iniciar processo filho na API.
-6. `Parallel` como execução de ramos de DAG, respeitando concorrência do engine; não como outro subsistema de filas.
+1. `If / Else`, `Switch`, transformação JSON tipada e `Merge` executam no engine. `Transform` constrói um objeto JSON de saída e resolve referências existentes sem converter valores tipados em texto.
+2. `Wait` persiste o prazo de retomada sem manter o executor ativo.
+3. `HTTP Request` usa resolução DNS fixada, bloqueio de destinos privados e especiais, sem redirects, com timeout e limite de resposta.
+4. `Parallel` ativa os ramos do DAG respeitando o limite de concorrência do engine.
+5. Shell Command, Docker Build e Test Runner foram removidos da biblioteca do Studio. Tipos antigos continuam aceitos apenas para abrir e limpar drafts existentes; não podem ser publicados e o engine não os executa.
+6. Agent nodes executam em threads privadas, com timeout padrão de 300 segundos. O shell do bot usa o `SandboxProvider` isolado, sem montagem do home do servidor. Em runs manuais, o `user_computer_shell` pode executar no computador pessoal após o consentimento local do Rakazo. Delegações do Chief herdam essas mesmas restrições.
 
-Git, build e deploy ficam bloqueados até definir permissões de repositório, rede, identidade de deploy, revisão/aprovação e auditoria. Deploy de produção exige aprovação humana.
+Git e deploy permanecem fora do escopo. Git exige permissões de repositório, rede, identidade, revisão/aprovação e auditoria. Deploy de produção exige aprovação humana.
 
-Critério de saída: cada executor tem uma implementação real, limites e política de erro; tipos não disponíveis não podem ser publicados.
+Critério de saída atendido para os executores disponíveis: cada um tem implementação real, limites e política de erro; os tipos de comando removidos não aparecem como opções nem podem ser publicados ou executados.
 
 ### Fase 6 — Human Interaction
 
@@ -150,7 +150,7 @@ Critério de saída: importação e triggers não contornam validação, permiss
 - A rota da interface é `/app/workflows`; ative Workflows em **Settings → Labs** para adicioná-la ao app rail no web/desktop. O app não é listado nos atalhos do mobile porque ainda não possui uma tela nativa.
 - A lista e os detalhes usam `useSpaceQueries()` e o RPC do Space selecionado; atualizações do servidor para workflows também invalidam essas consultas pelo sinal `workflows`.
 - O script `pnpm dev` escolhe um banco isolado para uma branch com migrações exclusivas e aplica as migrações pendentes antes de iniciar a aplicação.
-- A validação da biblioteca cobre a criação, persistência e reabertura dos 19 tipos, categorias e campos específicos, referências a bots acessíveis, conexões e configurações. Os comandos finais desta entrega estão registrados após a implementação.
+- A validação da biblioteca cobre criação, persistência e reabertura dos tipos disponíveis, suas categorias e campos específicos, referências a bots acessíveis, conexões e configurações. A Fase 5 removeu Shell Command, Docker Build e Test Runner da biblioteca.
 - O build web passou após a extração do canvas para módulo próprio. `pnpm checks` passou com 380 verificações e `biome check` direcionado aos arquivos alterados passou.
 - O editor cobriu salvar definição/layout, validar e publicar pela API; a execução mostra apenas runs persistidos e não simula iniciar uma execução.
 - `pnpm lint` completo reportou diagnósticos em arquivos existentes fora desta implementação; `biome check` nos arquivos alterados passou e não foram aplicadas correções gerais ao repositório.

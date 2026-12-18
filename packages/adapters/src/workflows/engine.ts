@@ -3,6 +3,7 @@ import type { WorkflowDefinition, WorkflowNode } from "@rakazo/contracts";
 import {
   WorkflowDefinitionSchema,
   WorkflowNodeExecutionSchema,
+  workflowNodeDefaultTimeoutSeconds,
   workflowNodePorts,
 } from "@rakazo/contracts";
 import type { WorkflowExecutorOverrides, WorkflowNodeExecutorContext } from "@rakazo/core";
@@ -57,7 +58,9 @@ type WorkflowEngine = {
 function timeoutForNode(node: WorkflowNode): number {
   const seconds =
     node.execution?.timeoutSeconds ??
-    (node.type === "executor.http_request" ? node.config.timeoutSeconds : 30);
+    (node.type === "executor.http_request"
+      ? node.config.timeoutSeconds
+      : workflowNodeDefaultTimeoutSeconds(node.type));
   return Math.min(Math.max(seconds, 1), 300) * 1_000;
 }
 

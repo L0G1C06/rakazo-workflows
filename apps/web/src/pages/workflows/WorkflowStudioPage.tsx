@@ -5,7 +5,7 @@ import type {
   Workflow,
   WorkflowNode,
   WorkflowNodeExecution,
-  WorkflowNodeType,
+  WorkflowNodeLibraryType,
 } from "@rakazo/contracts";
 import { WorkflowNodeSchema } from "@rakazo/contracts";
 import { followStream } from "@rakazo/core";
@@ -326,7 +326,7 @@ function WorkflowStudio({ workflowId }: { workflowId: string }) {
     setValidationVersion(null);
   }
 
-  function addNode(type: WorkflowNodeType, position?: { x: number; y: number }) {
+  function addNode(type: WorkflowNodeLibraryType, position?: { x: number; y: number }) {
     const nodeId = crypto.randomUUID();
     const node = WorkflowNodeSchema.parse({
       id: nodeId,

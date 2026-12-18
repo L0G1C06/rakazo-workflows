@@ -14,11 +14,9 @@ export const WORKFLOW_NODE_TYPES = [
   "agent.rakazo_chief",
   "agent.specialized_bot",
   "executor.http_request",
-  "executor.shell_command",
-  "executor.docker_build",
-  "executor.test_runner",
   "logic.if_else",
   "logic.switch",
+  "logic.transform",
   "logic.parallel",
   "logic.merge",
   "logic.wait",
@@ -27,8 +25,28 @@ export const WORKFLOW_NODE_TYPES = [
   "human.review",
 ] as const;
 
-export const WorkflowNodeTypeSchema = z.enum(WORKFLOW_NODE_TYPES);
+export const WorkflowNodeLibraryTypeSchema = z.enum(WORKFLOW_NODE_TYPES);
+export type WorkflowNodeLibraryType = z.infer<typeof WorkflowNodeLibraryTypeSchema>;
+
+/** Kept only so existing drafts and run history can be opened and cleaned up. */
+export const LEGACY_WORKFLOW_COMMAND_NODE_TYPES = [
+  "executor.shell_command",
+  "executor.docker_build",
+  "executor.test_runner",
+] as const;
+export const WorkflowNodeTypeSchema = z.enum([
+  ...WORKFLOW_NODE_TYPES,
+  ...LEGACY_WORKFLOW_COMMAND_NODE_TYPES,
+]);
 export type WorkflowNodeType = z.infer<typeof WorkflowNodeTypeSchema>;
+
+export function workflowNodeDefaultTimeoutSeconds(type: WorkflowNodeType) {
+  return type === "agent.rakazo" ||
+    type === "agent.rakazo_chief" ||
+    type === "agent.specialized_bot"
+    ? 300
+    : 30;
+}
 
 const ManualTriggerConfigSchema = z.object({}).strict();
 const WebhookTriggerConfigSchema = z
@@ -73,6 +91,7 @@ const HttpRequestConfigSchema = z
     timeoutSeconds: z.number().int().min(1).max(300).default(30),
   })
   .strict();
+// Retained only so existing drafts can be opened and cleaned up.
 const ShellCommandConfigSchema = z
   .object({
     command: z.string().max(32_000).default(""),
@@ -97,6 +116,14 @@ const SwitchConfigSchema = z
   .object({
     expression: z.string().max(4000).default(""),
     caseValues: z.string().max(4000).default(""),
+  })
+  .strict();
+const TransformConfigSchema = z
+  .object({
+    mapping: z
+      .record(z.string().min(1).max(100), z.json())
+      .default({})
+      .refine((mapping) => Object.keys(mapping).length <= 100),
   })
   .strict();
 const ParallelConfigSchema = z
@@ -137,6 +164,7 @@ const WorkflowNodeConfigSchemas = {
   "executor.test_runner": TestRunnerConfigSchema,
   "logic.if_else": IfElseConfigSchema,
   "logic.switch": SwitchConfigSchema,
+  "logic.transform": TransformConfigSchema,
   "logic.parallel": ParallelConfigSchema,
   "logic.merge": MergeConfigSchema,
   "logic.wait": WaitConfigSchema,
@@ -242,7 +270,7 @@ const WorkflowNodeBaseSchema = z.object({
   description: z.string().max(2000).optional(),
   execution: z
     .object({
-      timeoutSeconds: z.number().int().min(1).max(300).default(30),
+      timeoutSeconds: z.number().int().min(1).max(300).optional(),
       maxAttempts: z.number().int().min(1).max(5).default(1),
       retryDelaySeconds: z.number().int().min(0).max(60).default(1),
     })
@@ -283,6 +311,7 @@ export const WorkflowNodeSchema = z.discriminatedUnion("type", [
     type: z.literal("executor.http_request"),
     config: HttpRequestConfigSchema,
   }),
+  // Legacy command nodes are intentionally absent from WorkflowNodeLibraryTypeSchema.
   WorkflowNodeBaseSchema.extend({
     type: z.literal("executor.shell_command"),
     config: ShellCommandConfigSchema,
@@ -297,6 +326,10 @@ export const WorkflowNodeSchema = z.discriminatedUnion("type", [
   }),
   WorkflowNodeBaseSchema.extend({ type: z.literal("logic.if_else"), config: IfElseConfigSchema }),
   WorkflowNodeBaseSchema.extend({ type: z.literal("logic.switch"), config: SwitchConfigSchema }),
+  WorkflowNodeBaseSchema.extend({
+    type: z.literal("logic.transform"),
+    config: TransformConfigSchema,
+  }),
   WorkflowNodeBaseSchema.extend({
     type: z.literal("logic.parallel"),
     config: ParallelConfigSchema,

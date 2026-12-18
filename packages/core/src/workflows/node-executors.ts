@@ -96,6 +96,15 @@ export function createWorkflowNodeExecutorRegistry(
         activePorts: [index < 0 ? "default" : `case-${index + 1}`],
       };
     },
+    "logic.transform": async (context) => {
+      if (context.node.type !== "logic.transform") throw new Error("Invalid Transform node");
+      return {
+        output: resolveWorkflowValue(context.node.config.mapping, valueContext(context)) as Record<
+          string,
+          unknown
+        >,
+      };
+    },
     "logic.parallel": async (context) => {
       if (context.node.type !== "logic.parallel") throw new Error("Invalid Parallel node");
       return {
@@ -132,6 +141,7 @@ export function createWorkflowNodeExecutorRegistry(
       "executor.test_runner",
       "logic.if_else",
       "logic.switch",
+      "logic.transform",
       "logic.parallel",
       "logic.merge",
       "logic.wait",

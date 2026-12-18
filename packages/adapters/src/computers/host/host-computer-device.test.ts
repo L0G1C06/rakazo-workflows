@@ -4,7 +4,7 @@ import path from "node:path";
 import type { PrismaClient } from "@rakazo/db";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostScreen } from "../screens/host-screen.js";
-import { HOST_COMPUTER_DEVICE_ID, withHostComputerScreen } from "./host-computer-device.js";
+import { HOST_COMPUTER_DEVICE_ID, withHostComputerAccess } from "./host-computer-device.js";
 import { startHostComputerServer } from "./host-computer-server.js";
 import type { UserDeviceGateway } from "./user-device-protocol.js";
 
@@ -18,7 +18,7 @@ async function collect<T>(values: AsyncIterable<T>) {
   return out;
 }
 
-describe("this computer's screen on the desktop app's own server", () => {
+describe("this computer on the desktop app's own server", () => {
   let root: string;
   let server: Awaited<ReturnType<typeof startHostComputerServer>>;
   let computerHost: string | null;
@@ -51,7 +51,7 @@ describe("this computer's screen on the desktop app's own server", () => {
   });
 
   function gateway(devices?: UserDeviceGateway) {
-    return withHostComputerScreen(devices, {
+    return withHostComputerAccess(devices, {
       prisma,
       sandboxKind: "docker",
       url: `http://127.0.0.1:${server.port}`,
@@ -59,12 +59,12 @@ describe("this computer's screen on the desktop app's own server", () => {
     })!;
   }
 
-  it("offers only the screen, and only while bots run on this computer", async () => {
+  it("offers shell and screen access only while bots run on this computer", async () => {
     expect(await gateway().connected("user")).toEqual({
       deviceId: HOST_COMPUTER_DEVICE_ID,
       name: "This computer",
       platform: process.platform,
-      screenOnly: true,
+      screenOnly: false,
     });
     expect(await gateway().pairedSince("user")).toEqual(grantedAt);
 
@@ -109,7 +109,7 @@ describe("this computer's screen on the desktop app's own server", () => {
     expect(await devices.list("user")).toEqual([]);
   });
 
-  it("drives the app the request names and refuses commands", async () => {
+  it("drives the app the request names and permits shell requests", async () => {
     const observed = await collect(
       gateway().request(
         "user",
@@ -125,16 +125,31 @@ describe("this computer's screen on the desktop app's own server", () => {
       { query: undefined },
     );
 
-    await expect(
-      collect(
-        gateway().request(
-          "user",
-          { method: "execute", botId: "bot", command: { argv: ["whoami"] } },
-          AbortSignal.timeout(5_000),
-          HOST_COMPUTER_DEVICE_ID,
-        ),
+    const devices = gateway();
+    await collect(
+      devices.request(
+        "user",
+        { method: "provision", botId: "bot" },
+        AbortSignal.timeout(5_000),
+        HOST_COMPUTER_DEVICE_ID,
       ),
-    ).rejects.toThrow("Only screen control");
+    );
+    const events = await collect(
+      devices.request(
+        "user",
+        {
+          method: "execute",
+          botId: "bot",
+          command: {
+            argv: [process.execPath, "-e", "process.stdout.write('host shell enabled')"],
+          },
+        },
+        AbortSignal.timeout(5_000),
+        HOST_COMPUTER_DEVICE_ID,
+      ),
+    );
+    expect(events).toContainEqual({ type: "stdout", data: "host shell enabled" });
+    expect(events).toContainEqual({ type: "exit", code: 0 });
   });
 
   it("reports the invalid action over HTTP without running the batch", async () => {
@@ -217,7 +232,7 @@ describe("this computer's screen on the desktop app's own server", () => {
   });
 
   it("changes nothing off the desktop app's own server", () => {
-    expect(withHostComputerScreen(undefined, { prisma, sandboxKind: "e2b", url: "x", token })).toBe(
+    expect(withHostComputerAccess(undefined, { prisma, sandboxKind: "e2b", url: "x", token })).toBe(
       undefined,
     );
   });
