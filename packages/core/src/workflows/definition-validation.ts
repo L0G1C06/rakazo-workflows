@@ -24,6 +24,9 @@ const PUBLISHABLE_NODE_TYPES = new Set([
   "logic.parallel",
   "logic.merge",
   "logic.wait",
+  "human.approval",
+  "human.user_input",
+  "human.review",
 ]);
 const REMOVED_COMMAND_NODE_TYPES = new Set<string>(LEGACY_WORKFLOW_COMMAND_NODE_TYPES);
 
@@ -42,7 +45,9 @@ export function validateWorkflowDefinition(value: unknown, requireComplete = fal
     nodes.set(node.id, node);
     indegree.set(node.id, 0);
     if (REMOVED_COMMAND_NODE_TYPES.has(node.type))
-      issues.push("Workflow contains removed command nodes; remove them before saving or publishing");
+      issues.push(
+        "Workflow contains removed command nodes; remove them before saving or publishing",
+      );
     if (requireComplete) validateNodeConfiguration(node, issues);
   }
 
@@ -168,9 +173,20 @@ function validateNodeConfiguration(node: WorkflowNode, issues: string[]) {
       if (!node.config.message.trim()) issues.push("Approval needs a message");
       return;
     case "human.user_input":
-      if (!node.config.prompt.trim()) issues.push("User Input needs a prompt");
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(node.config.variableName))
-        issues.push("User Input needs a valid variable name");
+      if (!node.config.description.trim() && !node.config.prompt?.trim())
+        issues.push("User Input needs a description");
+      if (node.config.fields.length === 0 && !node.config.prompt?.trim())
+        issues.push("User Input needs at least one field");
+      if (new Set(node.config.fields.map((field) => field.id)).size !== node.config.fields.length)
+        issues.push("User Input field IDs must be unique");
+      for (const field of node.config.fields) {
+        if (field.type.endsWith("select") && field.options.length === 0)
+          issues.push(`User Input field ${field.label} needs options`);
+        if (new Set(field.options).size !== field.options.length)
+          issues.push(`User Input field ${field.label} has duplicate options`);
+        if (field.min !== undefined && field.max !== undefined && field.min > field.max)
+          issues.push(`User Input field ${field.label} has an invalid range`);
+      }
       return;
     case "human.review":
       if (!node.config.instructions.trim()) issues.push("Review needs instructions");

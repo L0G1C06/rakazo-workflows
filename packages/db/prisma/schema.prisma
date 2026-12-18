@@ -2194,11 +2194,14 @@ model WorkflowRun {
   durationMs        Int?
   cancellationRequestedAt DateTime?
   wakeAt            DateTime?
+  humanWaitStartedAt DateTime?
+  pausedDurationMs  Int               @default(0)
   createdAt         DateTime          @default(now())
   startedAt         DateTime?
   completedAt       DateTime?
   nodeRuns          WorkflowNodeRun[]
   events            WorkflowRunEvent[]
+  humanInteractions WorkflowHumanInteraction[]
 
   @@unique([spaceId, workflowId, clientNonce])
   @@unique([id, spaceId])
@@ -2251,6 +2254,38 @@ model WorkflowRunEvent {
   @@unique([workflowRunId, sequence])
   @@index([spaceId, workflowRunId, createdAt])
   @@map("workflow_run_events")
+}
+
+model WorkflowHumanInteraction {
+  id                String      @id @default(cuid())
+  spaceId           String
+  workflowRunId     String
+  workflowRun       WorkflowRun @relation(fields: [workflowRunId, spaceId], references: [id, spaceId], onDelete: Cascade)
+  nodeId            String
+  iteration         Int         @default(1)
+  type              String
+  status            String      @default("PENDING")
+  title             String
+  description       String      @default("")
+  instructions      String      @default("")
+  criteria          String      @default("")
+  context           Json        @default("{}")
+  fields            Json        @default("[]")
+  requiredApprovals Int         @default(1)
+  approverPolicy    String      @default("space_members")
+  responses         Json        @default("[]")
+  history           Json        @default("[]")
+  requestedByUserId String
+  reviewAgentNodeId String?
+  expiresAt         DateTime?
+  createdAt         DateTime    @default(now())
+  completedAt       DateTime?
+
+  @@unique([workflowRunId, nodeId, iteration])
+  @@unique([id, spaceId])
+  @@index([spaceId, workflowRunId, status])
+  @@index([status, expiresAt])
+  @@map("workflow_human_interactions")
 }
 
 enum RoutineItemDecision {

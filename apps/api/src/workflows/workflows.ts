@@ -1,6 +1,7 @@
 import type { Actor } from "@rakazo/contracts";
 import { ClientError, validateWorkflowDefinition } from "@rakazo/core";
 import {
+  answerWorkflowHumanInteraction,
   createWorkflow,
   createWorkflowRun,
   getWorkflow,
@@ -170,6 +171,29 @@ export function workflowsRoutes(ctx: RouterContext) {
           throw new ClientError("CONFLICT", "This execution has already finished.");
         if (result === "requested") deps.workflowRunner?.cancel(input.runId);
         return { ok: true as const };
+      }),
+      answerInteraction: authed.workflows.answerInteraction.handler(async ({ context, input }) => {
+        const result = await answerWorkflowHumanInteraction(deps.prisma, {
+          spaceId: context.actor.spaceId,
+          userId: context.actor.userId,
+          ...input,
+          jobs: deps.jobs,
+        });
+        if (result.kind === "missing")
+          throw new ClientError("NOT_FOUND", "Workflow interaction not found.");
+        if (result.kind === "forbidden")
+          throw new ClientError("FORBIDDEN", "You are not a member of this Space.");
+        if (result.kind === "expired")
+          throw new ClientError("CONFLICT", "This workflow interaction has expired.");
+        if (result.kind === "completed")
+          throw new ClientError("CONFLICT", "This workflow interaction has already been answered.");
+        if (result.kind === "invalid")
+          throw new ClientError("BAD_REQUEST", result.message ?? "The response is invalid.");
+        if (result.kind !== "answered")
+          throw new ClientError("CONFLICT", "Could not record the response.");
+        await deps.events.publishSpaceChange?.(context.actor.spaceId, "workflows");
+        if (result.completed) deps.workflowRunner?.start(result.runId);
+        return { ok: true as const, completed: result.completed };
       }),
     },
   };

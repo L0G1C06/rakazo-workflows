@@ -30,6 +30,7 @@ const rpcMock = vi.hoisted(() => ({
     getRun: vi.fn(),
     getNodeRun: vi.fn(),
     cancelRun: vi.fn(),
+    answerInteraction: vi.fn(),
   },
 }));
 
@@ -164,6 +165,7 @@ beforeEach(() => {
   rpcMock.workflows.getRun.mockReset();
   rpcMock.workflows.getNodeRun.mockReset();
   rpcMock.workflows.cancelRun.mockReset().mockResolvedValue({ ok: true });
+  rpcMock.workflows.answerInteraction.mockReset().mockResolvedValue({ ok: true, completed: true });
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
 });
@@ -326,6 +328,13 @@ it("creates, reads, updates, and deletes a workflow through the RPC procedures",
   expect(rpcMock.workflows.remove.mock.calls[0]?.[0]).toEqual({ workflowId: "workflow-one" });
 });
 
+it("marks workflows that have a run waiting for human response", async () => {
+  workflows = [makeWorkflow({ waitingRunCount: 2 })];
+  await mount();
+
+  expect(container.textContent).toContain("2 waiting for response");
+});
+
 it("starts a published workflow, shows persisted node state and outputs, and requests cancellation", async () => {
   const workflow = makeWorkflow({
     status: "PUBLISHED",
@@ -382,6 +391,7 @@ it("starts a published workflow, shows persisted node state and outputs, and req
         createdAt: run.startedAt,
       },
     ],
+    interactions: [],
   });
 
   await mount("/app/workflows/workflow-one");
@@ -462,6 +472,7 @@ it("updates execution outputs from workflow signals without reloading the page",
         createdAt: run.startedAt,
       },
     ],
+    interactions: [],
   };
   rpcMock.workflows.listRuns.mockResolvedValue([run]);
   rpcMock.workflows.getRun.mockImplementation(async () => runDetails);
@@ -489,6 +500,145 @@ it("updates execution outputs from workflow signals without reloading the page",
 
   expect(rpcMock.workflows.getRun).toHaveBeenCalledTimes(2);
   expect(container.textContent).toContain("response-ready");
+});
+
+it("renders approval, review, and dynamic input actions for a waiting execution", async () => {
+  const workflow = makeWorkflow({ status: "PUBLISHED", latestVersion: 1 });
+  workflows = [workflow];
+  const run = {
+    id: "run-human",
+    workflowId: workflow.id,
+    workflowVersion: 1,
+    status: "WAITING_HUMAN" as const,
+    triggerSource: "manual" as const,
+    input: {},
+    output: {},
+    error: null,
+    durationMs: null,
+    nodes: [
+      { nodeId: "approval", nodeType: "human.approval" as const, status: "WAITING" as const },
+      { nodeId: "review", nodeType: "human.review" as const, status: "WAITING" as const },
+      { nodeId: "input", nodeType: "human.user_input" as const, status: "WAITING" as const },
+    ],
+    createdAt: "2026-12-16T14:00:00.000Z",
+    startedAt: "2026-12-16T14:00:00.100Z",
+    completedAt: null,
+  };
+  const timestamp = "2026-12-16T14:00:00.100Z";
+  const waitingNode = (
+    nodeId: string,
+    nodeType: "human.approval" | "human.review" | "human.user_input",
+  ) => ({
+    nodeId,
+    nodeType,
+    status: "WAITING" as const,
+    input: {},
+    output: null,
+    error: null,
+    attempts: 1,
+    startedAt: timestamp,
+    completedAt: null,
+    durationMs: null,
+    attemptRecords: [],
+  });
+  rpcMock.workflows.listRuns.mockResolvedValue([run]);
+  rpcMock.workflows.getRun.mockResolvedValue({
+    ...run,
+    nodes: [
+      waitingNode("approval", "human.approval"),
+      waitingNode("review", "human.review"),
+      waitingNode("input", "human.user_input"),
+    ],
+    events: [],
+    interactions: [
+      {
+        id: "approval-request",
+        workflowRunId: run.id,
+        nodeId: "approval",
+        iteration: 1,
+        type: "approval",
+        status: "AWAITING_RESPONSE",
+        title: "Approve deployment",
+        description: "",
+        instructions: "Check the release notes.",
+        criteria: "No open incidents",
+        context: {},
+        fields: [],
+        requiredApprovals: 1,
+        approverPolicy: "space_members",
+        responses: [],
+        expiresAt: null,
+        createdAt: timestamp,
+        completedAt: null,
+      },
+      {
+        id: "review-request",
+        workflowRunId: run.id,
+        nodeId: "review",
+        iteration: 1,
+        type: "review",
+        status: "AWAITING_RESPONSE",
+        title: "Review the result",
+        description: "",
+        instructions: "Check the generated plan.",
+        criteria: "",
+        context: { result: "plan output" },
+        fields: [],
+        requiredApprovals: 1,
+        approverPolicy: "space_members",
+        responses: [],
+        expiresAt: null,
+        createdAt: timestamp,
+        completedAt: null,
+      },
+      {
+        id: "input-request",
+        workflowRunId: run.id,
+        nodeId: "input",
+        iteration: 1,
+        type: "user_input",
+        status: "AWAITING_RESPONSE",
+        title: "Choose a service",
+        description: "Which cache should be used?",
+        instructions: "Select the supported cache.",
+        criteria: "",
+        context: {},
+        fields: [
+          {
+            id: "service",
+            label: "Service",
+            type: "short_text",
+            description: "",
+            required: true,
+            options: [],
+          },
+        ],
+        requiredApprovals: 1,
+        approverPolicy: "space_members",
+        responses: [],
+        expiresAt: null,
+        createdAt: timestamp,
+        completedAt: null,
+      },
+    ],
+  } satisfies WorkflowRunDetails);
+
+  await mount("/app/workflows/workflow-one");
+  await click("Executions");
+  expect(container.textContent).toContain("Approve deployment");
+  expect(container.textContent).toContain("Review the result");
+  expect(container.textContent).toContain("Choose a service");
+
+  await click("Approve");
+  await click("Accept");
+  await fill("Service *", "redis");
+  await click("Send response");
+
+  expect(rpcMock.workflows.answerInteraction.mock.calls.map(([input]) => input)).toEqual([
+    { interactionId: "approval-request", decision: "approve", comment: "", values: {} },
+    { interactionId: "review-request", decision: "accept", comment: "", values: {} },
+    { interactionId: "input-request", comment: "", values: { service: "redis" } },
+  ]);
 });
 
 it("undoes and redoes canvas edits", async () => {

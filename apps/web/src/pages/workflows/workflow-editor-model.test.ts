@@ -62,7 +62,16 @@ it("checks node-specific ports before accepting a connection", () => {
       {
         id: "approval",
         type: "human.approval",
-        config: { message: "Review?", requiredApprovals: 1 },
+        config: {
+          title: "Approval required",
+          message: "Review?",
+          instructions: "",
+          context: "",
+          criteria: "",
+          requiredApprovals: 1,
+          approverPolicy: "space_members",
+          onReject: "continue",
+        },
       },
     ],
     edges: [

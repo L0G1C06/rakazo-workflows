@@ -9,6 +9,7 @@ import type {
 } from "@rakazo/contracts";
 import {
   WorkflowDefinitionSchema,
+  WorkflowHumanInteractionSchema,
   WorkflowLayoutSchema,
   WorkflowNodeExecutionSchema,
   WorkflowRunDetailsSchema,
@@ -126,6 +127,26 @@ function runDetailsDto(row: {
     data: unknown;
     createdAt: Date;
   }[];
+  humanInteractions: {
+    id: string;
+    workflowRunId: string;
+    nodeId: string;
+    iteration: number;
+    type: string;
+    status: string;
+    title: string;
+    description: string;
+    instructions: string;
+    criteria: string;
+    context: unknown;
+    fields: unknown;
+    requiredApprovals: number;
+    approverPolicy: string;
+    responses: unknown;
+    expiresAt: Date | null;
+    createdAt: Date;
+    completedAt: Date | null;
+  }[];
 }): WorkflowRunDetails {
   return WorkflowRunDetailsSchema.parse({
     ...runDto(row),
@@ -134,6 +155,17 @@ function runDetailsDto(row: {
       ...event,
       createdAt: event.createdAt.toISOString(),
     })),
+    interactions: row.humanInteractions.map((interaction) =>
+      WorkflowHumanInteractionSchema.parse({
+        ...interaction,
+        context: interaction.context,
+        fields: interaction.fields,
+        responses: interaction.responses,
+        expiresAt: interaction.expiresAt?.toISOString() ?? null,
+        createdAt: interaction.createdAt.toISOString(),
+        completedAt: interaction.completedAt?.toISOString() ?? null,
+      }),
+    ),
   });
 }
 
@@ -161,15 +193,26 @@ const runDetailsInclude = {
     orderBy: { createdAt: "asc" as const },
   },
   events: { orderBy: { sequence: "asc" as const } },
+  humanInteractions: { orderBy: { iteration: "asc" } },
 } as const;
 
 export async function listWorkflows(prisma: PrismaClient, spaceId: string): Promise<Workflow[]> {
-  const rows = await prisma.workflow.findMany({
-    where: { spaceId },
-    select: workflowSelect,
-    orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
-  });
-  return rows.map(workflowDto);
+  const [rows, waitingRuns] = await Promise.all([
+    prisma.workflow.findMany({
+      where: { spaceId },
+      select: workflowSelect,
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+    }),
+    prisma.workflowRun.groupBy({
+      by: ["workflowId"],
+      where: { spaceId, status: "WAITING_HUMAN" },
+      _count: { _all: true },
+    }),
+  ]);
+  const waitingCounts = new Map(waitingRuns.map((row) => [row.workflowId, row._count._all]));
+  return rows.map((row) =>
+    WorkflowSchema.parse({ ...workflowDto(row), waitingRunCount: waitingCounts.get(row.id) ?? 0 }),
+  );
 }
 
 export async function getWorkflow(prisma: PrismaClient, spaceId: string, id: string) {
@@ -497,7 +540,7 @@ export async function requestWorkflowRunCancellation(
   prisma: PrismaClient,
   spaceId: string,
   id: string,
-  jobs?: Pick<JobPublisher, "cancelIn">,
+  jobs?: Pick<JobPublisher, "cancelIn" | "enqueueIn">,
 ) {
   return prisma.$transaction(async (tx) => {
     const rows = await tx.$queryRaw<Array<{ id: string }>>`
@@ -522,7 +565,7 @@ export async function requestWorkflowRunCancellation(
       await jobs?.cancelIn(tx, `workflow:${id}`);
       return "cancelled" as const;
     }
-    if (["RUNNING", "WAITING_APPROVAL"].includes(run.status)) {
+    if (["RUNNING", "WAITING_APPROVAL", "WAITING_HUMAN"].includes(run.status)) {
       if (!run.cancellationRequestedAt) {
         await tx.workflowRun.update({
           where: { id },
@@ -533,6 +576,14 @@ export async function requestWorkflowRunCancellation(
           runId: id,
           type: "run.cancellation_requested",
         });
+        if (run.status === "WAITING_HUMAN" || run.status === "WAITING_APPROVAL")
+          await jobs?.enqueueIn(tx, {
+            name: "workflow.continue",
+            payload: { runId: id },
+            availableAt: new Date(),
+            replaceKey: `workflow:${id}`,
+            maxAttempts: 25,
+          });
       }
       return "requested" as const;
     }

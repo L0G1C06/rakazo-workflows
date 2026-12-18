@@ -60,5 +60,17 @@ export const workflowsRpc = {
       .input(workflowId.extend({ limit: z.number().int().min(1).max(100).default(25) }))
       .output(z.array(WorkflowRunSchema)),
     cancelRun: oc.input(z.object({ runId: Id })).output(z.object({ ok: z.literal(true) })),
+    answerInteraction: oc
+      .input(
+        z.object({
+          interactionId: Id,
+          decision: z
+            .enum(["approve", "reject", "accept", "changes", "request_changes"])
+            .optional(),
+          comment: z.string().max(4000).default(""),
+          values: z.record(z.string(), z.json()).default({}),
+        }),
+      )
+      .output(z.object({ ok: z.literal(true), completed: z.boolean() })),
   },
 };

@@ -14,6 +14,7 @@ import {
 import { BACKGROUND_HELPER_TRIGGER, HELPER_RESULT_TRIGGER } from "@rakazo/core";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { cancelRunsInTransaction, createRepos } from "@rakazo/db";
+import { bestEffort } from "@rakazo/logging";
 import { safeError } from "./engine-data.js";
 
 export type AgentGateway = {
@@ -237,7 +238,7 @@ export function createRakazoAgentGateway(deps: {
     });
     await Promise.all(
       cancelled.map(async (cancelledRun) => {
-        await deps.jobs.cancel(runJobKey(cancelledRun.id)).catch(() => undefined);
+        await bestEffort("cancel agent run job", deps.jobs.cancel(runJobKey(cancelledRun.id)));
         await deps.events.append({
           spaceId: cancelledRun.spaceId,
           threadId: cancelledRun.threadId,

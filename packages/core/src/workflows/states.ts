@@ -5,7 +5,8 @@ type WorkflowNodeState = WorkflowNodeExecution["status"];
 
 const RUN_TRANSITIONS: Readonly<Record<WorkflowRunState, readonly WorkflowRunState[]>> = {
   QUEUED: ["RUNNING", "FAILED", "CANCELLED"],
-  RUNNING: ["WAITING_APPROVAL", "COMPLETED", "FAILED", "CANCELLED"],
+  RUNNING: ["WAITING_HUMAN", "WAITING_APPROVAL", "COMPLETED", "FAILED", "CANCELLED"],
+  WAITING_HUMAN: ["RUNNING", "FAILED", "CANCELLED"],
   WAITING_APPROVAL: ["RUNNING", "FAILED", "CANCELLED"],
   COMPLETED: [],
   FAILED: [],

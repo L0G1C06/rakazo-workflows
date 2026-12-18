@@ -279,10 +279,40 @@ export const WORKFLOW_NODE_REGISTRY = {
     category: "Human Interaction",
     label: "Approval",
     icon: CheckCircle2,
-    defaultConfig: { message: "", requiredApprovals: 1 },
+    defaultConfig: {
+      title: "Approval required",
+      message: "",
+      instructions: "",
+      context: "",
+      criteria: "",
+      requiredApprovals: 1,
+      approverPolicy: "space_members",
+      onReject: "continue",
+    },
     fields: [
+      { key: "title", control: "text" },
       { key: "message", control: "textarea" },
+      { key: "instructions", control: "textarea" },
+      { key: "context", control: "textarea" },
+      { key: "criteria", control: "textarea" },
       { key: "requiredApprovals", control: "number", min: 1, max: 20 },
+      {
+        key: "approverPolicy",
+        control: "select",
+        options: [
+          { value: "space_members", label: "Space members" },
+          { value: "space_owners", label: "Space owners" },
+        ],
+      },
+      {
+        key: "onReject",
+        control: "select",
+        options: [
+          { value: "continue", label: "Continue on rejection" },
+          { value: "fail", label: "Fail execution on rejection" },
+        ],
+      },
+      { key: "timeoutSeconds", control: "number", min: 1, max: 2592000 },
     ],
   }),
   "human.user_input": defineNode({
@@ -290,11 +320,27 @@ export const WORKFLOW_NODE_REGISTRY = {
     category: "Human Interaction",
     label: "User Input",
     icon: CircleHelp,
-    defaultConfig: { prompt: "", variableName: "input", required: true },
+    defaultConfig: {
+      title: "Information needed",
+      description: "",
+      instructions: "",
+      fields: [
+        {
+          id: "answer",
+          label: "Answer",
+          type: "short_text",
+          description: "",
+          required: true,
+          options: [],
+        },
+      ],
+    },
     fields: [
-      { key: "prompt", control: "textarea" },
-      { key: "variableName", control: "text" },
-      { key: "required", control: "checkbox" },
+      { key: "title", control: "text" },
+      { key: "description", control: "textarea" },
+      { key: "instructions", control: "textarea" },
+      { key: "fields", control: "json" },
+      { key: "timeoutSeconds", control: "number", min: 1, max: 2592000 },
     ],
   }),
   "human.review": defineNode({
@@ -302,10 +348,21 @@ export const WORKFLOW_NODE_REGISTRY = {
     category: "Human Interaction",
     label: "Review",
     icon: ScanEye,
-    defaultConfig: { instructions: "" },
-    fields: [{ key: "instructions", control: "textarea" }],
+    defaultConfig: { title: "Review required", instructions: "", context: "" },
+    fields: [
+      { key: "title", control: "text" },
+      { key: "instructions", control: "textarea" },
+      { key: "context", control: "textarea" },
+      { key: "timeoutSeconds", control: "number", min: 1, max: 2592000 },
+    ],
   }),
 } satisfies { [K in WorkflowNodeLibraryType]: WorkflowNodeDefinition<K> };
+
+export function getWorkflowNodeDefinition(type: WorkflowNodeType) {
+  return Object.hasOwn(WORKFLOW_NODE_REGISTRY, type)
+    ? WORKFLOW_NODE_REGISTRY[type as WorkflowNodeLibraryType]
+    : undefined;
+}
 
 export function getWorkflowNodeLabel(type: WorkflowNodeType) {
   switch (type) {
@@ -351,6 +408,10 @@ export function getWorkflowNodeLabel(type: WorkflowNodeType) {
 }
 
 export function getWorkflowNodeFieldLabel(type: WorkflowNodeType, key: string) {
+  if (key === "context" && type === "human.review")
+    return <Trans>Context shown to the reviewer</Trans>;
+  if (key === "timeoutSeconds" && type.startsWith("human."))
+    return <Trans>Expire after (seconds)</Trans>;
   switch (key) {
     case "method":
       return <Trans>Method</Trans>;
@@ -398,8 +459,20 @@ export function getWorkflowNodeFieldLabel(type: WorkflowNodeType, key: string) {
       return <Trans>Duration in seconds</Trans>;
     case "message":
       return <Trans>Approval message</Trans>;
+    case "title":
+      return <Trans>Title</Trans>;
+    case "criteria":
+      return <Trans>Approval criteria</Trans>;
+    case "onReject":
+      return <Trans>After rejection</Trans>;
+    case "description":
+      return <Trans>Description</Trans>;
+    case "fields":
+      return <Trans>Input fields (JSON)</Trans>;
     case "requiredApprovals":
       return <Trans>Required approvals</Trans>;
+    case "approverPolicy":
+      return <Trans>Who can approve</Trans>;
     case "prompt":
       return <Trans>Prompt</Trans>;
     case "variableName":

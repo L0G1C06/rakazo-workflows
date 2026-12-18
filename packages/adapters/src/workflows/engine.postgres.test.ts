@@ -1,14 +1,17 @@
 import type { BackgroundJob, JobPublisher, JobTransaction } from "@rakazo/adapter-kit";
+import type { AgentExecutionInput, AgentExecutionOutput } from "@rakazo/contracts";
 import { WorkflowDefinitionSchema } from "@rakazo/contracts";
 import { WorkflowRetryableError } from "@rakazo/core";
 import { deferred } from "@rakazo/core/test-async";
 import type { PrismaClient } from "@rakazo/db";
 import {
+  answerWorkflowHumanInteraction,
   asSystem,
   createDb,
   createWorkflow,
   createWorkflowRun,
   getWorkflowRun,
+  listWorkflows,
   publishWorkflow,
   requestWorkflowRunCancellation,
   runAsTenant,
@@ -46,6 +49,7 @@ describePostgres("workflow engine (PostgreSQL)", () => {
   const organizationId = `workflow-engine-org-${suffix}`;
   const spaceId = `workflow-engine-space-${suffix}`;
   const userId = `workflow-engine-user-${suffix}`;
+  const memberUserId = `${userId}-member-only`;
   const tenant = { spaceId, userId };
   let db: ReturnType<typeof createDb>;
   let system: PrismaClient;
@@ -64,13 +68,59 @@ describePostgres("workflow engine (PostgreSQL)", () => {
         createdAt: new Date(),
       },
     });
+    await system.member.create({
+      data: {
+        id: `${userId}-member`,
+        organizationId,
+        userId,
+        role: "owner",
+        createdAt: new Date(),
+      },
+    });
     await system.space.create({ data: { id: spaceId, organizationId, name: spaceId } });
+    await system.spaceMember.create({
+      data: {
+        id: `${userId}-space-member`,
+        organizationId,
+        spaceId,
+        userId,
+        role: "owner",
+        createdAt: new Date(),
+      },
+    });
+    await system.user.create({
+      data: {
+        id: memberUserId,
+        name: memberUserId,
+        email: `${memberUserId}@rakazo.test`,
+        emailVerified: false,
+      },
+    });
+    await system.member.create({
+      data: {
+        id: `${memberUserId}-member`,
+        organizationId,
+        userId: memberUserId,
+        role: "member",
+        createdAt: new Date(),
+      },
+    });
+    await system.spaceMember.create({
+      data: {
+        id: `${memberUserId}-space-member`,
+        organizationId,
+        spaceId,
+        userId: memberUserId,
+        role: "member",
+        createdAt: new Date(),
+      },
+    });
   });
 
   afterAll(async () => {
     if (!db) return;
     await system.organization.deleteMany({ where: { id: organizationId } });
-    await system.user.deleteMany({ where: { id: userId } });
+    await system.user.deleteMany({ where: { id: { in: [userId, memberUserId] } } });
     await db.prisma.$disconnect();
     await db.pool.end();
   });
@@ -203,6 +253,8 @@ describePostgres("workflow engine (PostgreSQL)", () => {
             runId: run.id,
             version: run.workflowVersion,
             triggerSource: "manual",
+            spaceId,
+            userId,
           });
           const attempt = (attempts.get(node.id) ?? 0) + 1;
           attempts.set(node.id, attempt);
@@ -225,7 +277,10 @@ describePostgres("workflow engine (PostgreSQL)", () => {
     });
     try {
       const execution = engine.continueRun(run.id);
-      await vi.waitFor(() => expect(entered.size).toBe(2), { timeout: 5_000, interval: 20 });
+      await vi.waitFor(
+        async () => expect(entered.size, JSON.stringify(await readRun(run.id))).toBe(2),
+        { timeout: 5_000, interval: 20 },
+      );
       expect(maxActive).toBe(2);
       const backupContinued = await Promise.race([
         engine.continueRun(run.id).then(() => true),
@@ -256,6 +311,498 @@ describePostgres("workflow engine (PostgreSQL)", () => {
       expect(completed.events.map(({ type }) => type)).toContain("node.retry_scheduled");
     } finally {
       release.resolve();
+      await engine.stop();
+    }
+  });
+
+  it("pauses for validated human input, releases its lease, and resumes the same run", async () => {
+    const { run, jobs } = await createRun(
+      {
+        schemaVersion: 1,
+        nodes: [
+          { id: "manual", type: "trigger.manual", config: {} },
+          {
+            id: "ask",
+            type: "human.user_input",
+            config: {
+              title: "Choose a cache",
+              description: "Which service should this workflow configure?",
+              instructions: "Choose one service.",
+              fields: [
+                {
+                  id: "service",
+                  label: "Service",
+                  type: "single_select",
+                  description: "",
+                  required: true,
+                  options: ["redis", "memcached"],
+                },
+              ],
+            },
+          },
+        ],
+        edges: [{ id: "e1", source: "manual", target: "ask" }],
+      },
+      `human-input-${Date.now()}`,
+    );
+    const engine = createWorkflowEngine({ prisma: db.prisma, jobs });
+    let restartedEngine: ReturnType<typeof createWorkflowEngine> | undefined;
+    try {
+      await engine.continueRun(run.id);
+      const waiting = await readRun(run.id);
+      expect(waiting?.status).toBe("WAITING_HUMAN");
+      expect(waiting?.nodes.find(({ nodeId }) => nodeId === "ask")?.status).toBe("WAITING");
+      expect(waiting?.interactions).toMatchObject([
+        {
+          nodeId: "ask",
+          iteration: 1,
+          type: "user_input",
+          status: "AWAITING_RESPONSE",
+          title: "Choose a cache",
+          fields: [{ id: "service", type: "single_select" }],
+        },
+      ]);
+      expect(
+        await runAsTenant(
+          tenant,
+          async () =>
+            (await listWorkflows(db.prisma, spaceId)).find(({ id }) => id === run.workflowId)
+              ?.waitingRunCount,
+        ),
+      ).toBe(1);
+      const lease = await system.$queryRaw<Array<{ key: string }>>`
+        SELECT "key" FROM "leases" WHERE "key" = ${`workflow-run:${run.id}`}
+      `;
+      expect(lease).toHaveLength(0);
+
+      const interaction = waiting!.interactions[0]!;
+      const invalid = await runAsTenant(tenant, () =>
+        answerWorkflowHumanInteraction(db.prisma, {
+          spaceId,
+          userId,
+          interactionId: interaction.id,
+          comment: "",
+          values: { service: "postgres" },
+          jobs,
+        }),
+      );
+      expect(invalid.kind).toBe("invalid");
+      const outsider = await runAsTenant({ spaceId, userId: `${userId}-outsider` }, () =>
+        answerWorkflowHumanInteraction(db.prisma, {
+          spaceId,
+          userId: `${userId}-outsider`,
+          interactionId: interaction.id,
+          comment: "",
+          values: { service: "redis" },
+          jobs,
+        }),
+      );
+      expect(outsider.kind).toBe("forbidden");
+
+      const answered = await runAsTenant(tenant, () =>
+        answerWorkflowHumanInteraction(db.prisma, {
+          spaceId,
+          userId,
+          interactionId: interaction.id,
+          comment: "Use Redis for local caching.",
+          values: { service: "redis" },
+          jobs,
+        }),
+      );
+      expect(answered).toMatchObject({ kind: "answered", completed: true });
+      await engine.stop();
+      restartedEngine = createWorkflowEngine({ prisma: db.prisma, jobs });
+      await restartedEngine.continueRun(run.id);
+      const completed = await readRun(run.id);
+      expect(completed?.status).toBe("COMPLETED");
+      expect(
+        await runAsTenant(
+          tenant,
+          async () =>
+            (await listWorkflows(db.prisma, spaceId)).find(({ id }) => id === run.workflowId)
+              ?.waitingRunCount,
+        ),
+      ).toBe(0);
+      expect(completed?.output.ask).toMatchObject({ values: { service: "redis" } });
+      expect(completed?.interactions[0]).toMatchObject({
+        status: "RESPONDED",
+        responses: [{ userName: userId, values: { service: "redis" } }],
+      });
+      expect(completed?.events.map(({ type }) => type)).toContain("human.response_completed");
+      const duplicate = await runAsTenant(tenant, () =>
+        answerWorkflowHumanInteraction(db.prisma, {
+          spaceId,
+          userId,
+          interactionId: interaction.id,
+          comment: "duplicate",
+          values: { service: "redis" },
+          jobs,
+        }),
+      );
+      expect(duplicate.kind).toBe("completed");
+    } finally {
+      await engine.stop();
+      await restartedEngine?.stop();
+    }
+  });
+
+  it("enforces the approval policy and persists the authorized decision", async () => {
+    const { run, jobs } = await createRun(
+      {
+        schemaVersion: 1,
+        nodes: [
+          { id: "manual", type: "trigger.manual", config: {} },
+          {
+            id: "approval",
+            type: "human.approval",
+            config: {
+              title: "Approve release",
+              message: "Approve the release to continue.",
+              approverPolicy: "space_owners",
+            },
+          },
+        ],
+        edges: [{ id: "start", source: "manual", target: "approval" }],
+      },
+      `owner-approval-${Date.now()}`,
+    );
+    const engine = createWorkflowEngine({ prisma: db.prisma, jobs });
+    try {
+      await engine.continueRun(run.id);
+      const interaction = (await readRun(run.id))!.interactions[0]!;
+      const memberDecision = await runAsTenant({ spaceId, userId: memberUserId }, () =>
+        answerWorkflowHumanInteraction(db.prisma, {
+          spaceId,
+          userId: memberUserId,
+          interactionId: interaction.id,
+          decision: "approve",
+          comment: "Looks good.",
+          values: {},
+          jobs,
+        }),
+      );
+      expect(memberDecision.kind).toBe("forbidden");
+      const ownerDecision = await runAsTenant(tenant, () =>
+        answerWorkflowHumanInteraction(db.prisma, {
+          spaceId,
+          userId,
+          interactionId: interaction.id,
+          decision: "approve",
+          comment: "Approved for release.",
+          values: {},
+          jobs,
+        }),
+      );
+      expect(ownerDecision).toMatchObject({ kind: "answered", completed: true });
+      await engine.continueRun(run.id);
+      const completed = await readRun(run.id);
+      expect(completed?.status).toBe("COMPLETED");
+      expect(completed?.output.approval).toMatchObject({ decision: "approved" });
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("cancels a run waiting for a human and closes its pending request", async () => {
+    const { run, jobs } = await createRun(
+      {
+        schemaVersion: 1,
+        nodes: [
+          { id: "manual", type: "trigger.manual", config: {} },
+          {
+            id: "ask",
+            type: "human.user_input",
+            config: {
+              title: "Provide details",
+              description: "Provide the requested workflow details.",
+              fields: [
+                {
+                  id: "answer",
+                  label: "Answer",
+                  type: "short_text",
+                  description: "",
+                  required: true,
+                  options: [],
+                },
+              ],
+            },
+          },
+        ],
+        edges: [{ id: "start", source: "manual", target: "ask" }],
+      },
+      `cancel-human-${Date.now()}`,
+    );
+    const engine = createWorkflowEngine({ prisma: db.prisma, jobs });
+    try {
+      await engine.continueRun(run.id);
+      const waiting = (await readRun(run.id))!;
+      expect(waiting.status, JSON.stringify(waiting)).toBe("WAITING_HUMAN");
+      expect(
+        await runAsTenant(tenant, () =>
+          requestWorkflowRunCancellation(db.prisma, spaceId, run.id, jobs),
+        ),
+      ).toBe("requested");
+      await engine.continueRun(run.id);
+      const cancelled = await readRun(run.id);
+      expect(cancelled?.status).toBe("CANCELLED");
+      expect(cancelled?.interactions[0]?.status).toBe("CANCELLED");
+      expect(cancelled?.events.map(({ type }) => type)).toContain("human.cancelled");
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("expires an interaction and fails the workflow durably", async () => {
+    const { run, jobs } = await createRun(
+      {
+        schemaVersion: 1,
+        nodes: [
+          { id: "manual", type: "trigger.manual", config: {} },
+          {
+            id: "ask",
+            type: "human.user_input",
+            config: {
+              title: "Short lived request",
+              description: "Provide the requested workflow details.",
+              timeoutSeconds: 60,
+              fields: [
+                {
+                  id: "answer",
+                  label: "Answer",
+                  type: "short_text",
+                  description: "",
+                  required: true,
+                  options: [],
+                },
+              ],
+            },
+          },
+        ],
+        edges: [{ id: "start", source: "manual", target: "ask" }],
+      },
+      `expire-human-${Date.now()}`,
+    );
+    const engine = createWorkflowEngine({ prisma: db.prisma, jobs });
+    try {
+      await engine.continueRun(run.id);
+      const waiting = (await readRun(run.id))!;
+      const interaction = waiting.interactions[0]!;
+      await runAsTenant(tenant, () =>
+        db.prisma.workflowHumanInteraction.update({
+          where: { id: interaction.id },
+          data: { expiresAt: new Date(Date.now() - 1_000) },
+        }),
+      );
+      await engine.continueRun(run.id);
+      const expired = await readRun(run.id);
+      expect(expired?.status, JSON.stringify(expired)).toBe("FAILED");
+      expect(expired?.interactions[0]?.status).toBe("EXPIRED");
+      expect(expired?.nodes.find(({ nodeId }) => nodeId === "ask")?.status).toBe("FAILED");
+      expect(expired?.events.map(({ type }) => type)).toContain("human.expired");
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("routes rejected approvals and reviews through their rejected output", async () => {
+    const cases = [
+      {
+        node: {
+          id: "human",
+          type: "human.approval",
+          config: {
+            title: "Approve change",
+            message: "Approve or reject this change.",
+            onReject: "continue",
+          },
+        },
+        decision: "reject" as const,
+      },
+      {
+        node: {
+          id: "human",
+          type: "human.review",
+          config: { title: "Review change", instructions: "Review the change." },
+        },
+        decision: "reject" as const,
+      },
+    ];
+    for (const [index, testCase] of cases.entries()) {
+      const { run, jobs } = await createRun(
+        {
+          schemaVersion: 1,
+          nodes: [
+            { id: "manual", type: "trigger.manual", config: {} },
+            testCase.node,
+            { id: "accepted", type: "logic.merge", config: {} },
+            { id: "rejected", type: "logic.merge", config: {} },
+          ],
+          edges: [
+            { id: "start", source: "manual", target: "human" },
+            { id: "approve", source: "human", sourcePort: "approved", target: "accepted" },
+            { id: "reject", source: "human", sourcePort: "rejected", target: "rejected" },
+          ],
+        },
+        `reject-human-${index}-${Date.now()}`,
+      );
+      const engine = createWorkflowEngine({ prisma: db.prisma, jobs });
+      try {
+        await engine.continueRun(run.id);
+        const waiting = await readRun(run.id);
+        expect(waiting?.status, JSON.stringify(waiting)).toBe("WAITING_HUMAN");
+        const interaction = waiting!.interactions[0]!;
+        await runAsTenant(tenant, () =>
+          answerWorkflowHumanInteraction(db.prisma, {
+            spaceId,
+            userId,
+            interactionId: interaction.id,
+            decision: testCase.decision,
+            comment: "Do not proceed.",
+            values: {},
+            jobs,
+          }),
+        );
+        await engine.continueRun(run.id);
+        const completed = await readRun(run.id);
+        expect(completed?.status).toBe("COMPLETED");
+        expect(completed?.nodes.find(({ nodeId }) => nodeId === "accepted")?.status).toBe(
+          "SKIPPED",
+        );
+        expect(completed?.nodes.find(({ nodeId }) => nodeId === "rejected")?.status).toBe(
+          "COMPLETED",
+        );
+      } finally {
+        await engine.stop();
+      }
+    }
+  });
+
+  it("runs review feedback cycles through the same agent node and workflow run", async () => {
+    const { run, jobs } = await createRun(
+      {
+        schemaVersion: 1,
+        nodes: [
+          { id: "manual", type: "trigger.manual", config: {} },
+          {
+            id: "agent",
+            type: "agent.rakazo",
+            config: { agentId: "agent-reviewer", instructions: "Prepare a deployment plan." },
+          },
+          {
+            id: "review",
+            type: "human.review",
+            config: { title: "Review deployment plan", instructions: "Check the plan." },
+          },
+        ],
+        edges: [
+          { id: "start", source: "manual", target: "agent" },
+          { id: "review", source: "agent", target: "review" },
+        ],
+      },
+      `review-cycle-${Date.now()}`,
+    );
+    const agentInputs: AgentExecutionInput[] = [];
+    const references = new Map<string, AgentExecutionOutput["reference"]>();
+    const gateway: AgentGateway = {
+      async start(input) {
+        agentInputs.push(input);
+        const reference = {
+          spaceId,
+          workflowRunId: run.id,
+          nodeId: input.nodeId,
+          agentId: "agent-reviewer",
+          taskId: `task-${input.attempt}`,
+          runId: `agent-run-${input.attempt}`,
+        };
+        references.set(reference.taskId, reference);
+        return {
+          reference,
+          agentName: "Deployment agent",
+          status: "QUEUED",
+          durationMs: null,
+          delegations: [],
+        };
+      },
+      async get(reference) {
+        return {
+          reference,
+          agentName: "Deployment agent",
+          status: "COMPLETED",
+          responseText: `Deployment plan revision ${reference.taskId}`,
+          durationMs: 50,
+          delegations: [],
+        };
+      },
+      async cancel() {
+        return true;
+      },
+      async cancelAttempt() {
+        return true;
+      },
+    };
+    const engine = createWorkflowEngine({ prisma: db.prisma, jobs, agentGateway: gateway });
+    try {
+      await engine.continueRun(run.id);
+      const firstRequest = (await readRun(run.id))?.interactions[0];
+      expect(firstRequest).toMatchObject({
+        iteration: 1,
+        type: "review",
+        status: "AWAITING_RESPONSE",
+      });
+
+      await runAsTenant(tenant, () =>
+        answerWorkflowHumanInteraction(db.prisma, {
+          spaceId,
+          userId,
+          interactionId: firstRequest!.id,
+          decision: "changes",
+          comment: "Use a non-root container and include a health check.",
+          values: {},
+          jobs,
+        }),
+      );
+      await engine.continueRun(run.id);
+      const secondRequest = (await readRun(run.id))?.interactions.find(
+        ({ iteration }) => iteration === 2,
+      );
+      expect(secondRequest, JSON.stringify(await readRun(run.id))).toMatchObject({
+        iteration: 2,
+        type: "review",
+        status: "AWAITING_RESPONSE",
+      });
+      expect(agentInputs).toHaveLength(2);
+      const reviewSource = agentInputs[1]?.inputs.workflowContext;
+      expect(reviewSource).toMatchObject({
+        sources: [
+          expect.objectContaining({
+            nodeId: "review",
+            output: {
+              decision: "changes",
+              comment: "Use a non-root container and include a health check.",
+              iteration: 1,
+            },
+          }),
+        ],
+      });
+
+      await runAsTenant(tenant, () =>
+        answerWorkflowHumanInteraction(db.prisma, {
+          spaceId,
+          userId,
+          interactionId: secondRequest!.id,
+          decision: "accept",
+          comment: "Looks good.",
+          values: {},
+          jobs,
+        }),
+      );
+      await engine.continueRun(run.id);
+      const completed = await readRun(run.id);
+      expect(completed?.id).toBe(run.id);
+      expect(completed?.status).toBe("COMPLETED");
+      expect(completed?.interactions.map(({ iteration }) => iteration)).toEqual([1, 2]);
+      expect(completed?.nodes.find(({ nodeId }) => nodeId === "agent")?.attempts).toBe(2);
+    } finally {
       await engine.stop();
     }
   });
@@ -477,10 +1024,11 @@ describePostgres("workflow engine (PostgreSQL)", () => {
       durationMs: 2_000,
       delegations: [],
     };
+    const running = { ...result };
+    delete (running as Partial<typeof result>).responseText;
     const gateway: AgentGateway = {
-      start: async () => ({ ...result, status: "QUEUED", responseText: undefined }),
-      get: async () =>
-        completed ? result : { ...result, status: "RUNNING", responseText: undefined },
+      start: async () => ({ ...running, status: "QUEUED" }),
+      get: async () => (completed ? result : { ...running, status: "RUNNING" }),
       cancel: async () => true,
       cancelAttempt: async () => true,
     };
@@ -491,9 +1039,11 @@ describePostgres("workflow engine (PostgreSQL)", () => {
     });
     try {
       await engine.continueRun(run.id);
-      expect((await readRun(run.id))?.nodes.find(({ nodeId }) => nodeId === "chief")?.status).toBe(
-        "WAITING",
-      );
+      const waiting = await readRun(run.id);
+      expect(
+        waiting?.nodes.find(({ nodeId }) => nodeId === "chief")?.status,
+        JSON.stringify(waiting),
+      ).toBe("WAITING");
 
       completed = true;
       await engine.continueRun(run.id);

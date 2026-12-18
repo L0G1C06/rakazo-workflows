@@ -5,6 +5,8 @@ describe("workflow execution transitions", () => {
   it("allows queued, active, waiting, retry, and terminal transitions", () => {
     expect(canTransitionWorkflowRun("QUEUED", "RUNNING")).toBe(true);
     expect(canTransitionWorkflowRun("RUNNING", "WAITING_APPROVAL")).toBe(true);
+    expect(canTransitionWorkflowRun("RUNNING", "WAITING_HUMAN")).toBe(true);
+    expect(canTransitionWorkflowRun("WAITING_HUMAN", "RUNNING")).toBe(true);
     expect(canTransitionWorkflowRun("WAITING_APPROVAL", "RUNNING")).toBe(true);
     expect(canTransitionWorkflowRun("RUNNING", "COMPLETED")).toBe(true);
     expect(canTransitionWorkflowNode("PENDING", "RUNNING")).toBe(true);

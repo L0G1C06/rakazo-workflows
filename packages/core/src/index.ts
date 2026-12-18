@@ -206,5 +206,6 @@ export * from "./threads/thread-snapshot-events.js";
 export * from "./threads/thread-subscription.js";
 export * from "./workflows/definition-validation.js";
 export * from "./workflows/expression.js";
+export * from "./workflows/human-interactions.js";
 export * from "./workflows/node-executors.js";
 export * from "./workflows/states.js";

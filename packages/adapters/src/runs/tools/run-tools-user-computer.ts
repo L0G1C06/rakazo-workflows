@@ -96,10 +96,6 @@ export async function userComputerGate(
   if (ctx.run.trigger === "routine" && (await isRunTaintedBeyondOwnComputer(ctx))) return "ask";
   if (name === USER_COMPUTER_SHELL_TOOL && ctx.thread.id.startsWith("workflow:"))
     return (await workflowComputerId(ctx, args)) ? "allow" : "ask";
-  // Enabling the desktop host already requires the owner to approve access to commands, files,
-  // and apps in the Electron dialog. Honor that explicit grant for this computer's shell.
-  if (name === USER_COMPUTER_SHELL_TOOL && (await hasWorkflowHostConsent(ctx, args)))
-    return "allow";
   if (name === USER_COMPUTER_SHELL_TOOL && (await hasHostShellConsent(ctx, args))) return "allow";
   // Pairing the desktop was the owner's consent; Never ask does not ask again.
   if (mode === "never") return "allow";

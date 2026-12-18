@@ -57,6 +57,7 @@ import {
 } from "./workflow-editor-model";
 import type { WorkflowNodeCategory } from "./workflow-node-registry";
 import {
+  getWorkflowNodeDefinition,
   getWorkflowNodeFieldLabel,
   getWorkflowNodeLabel,
   WORKFLOW_NODE_CATEGORIES,
@@ -225,7 +226,9 @@ export function WorkflowInspector({
     ...botOptions,
     enabled: Boolean(selectedNode && isBotNode(selectedNode)),
   });
-  const nodeFields = selectedNode ? (WORKFLOW_NODE_REGISTRY[selectedNode.type]?.fields ?? []) : [];
+  const nodeFields = selectedNode
+    ? (getWorkflowNodeDefinition(selectedNode.type)?.fields ?? [])
+    : [];
   const optionLabels: Record<string, string> = {
     pull_request: t`Pull request`,
     issue: t`Issue`,
@@ -560,6 +563,9 @@ function isWorkflowNodeExecutable(type: WorkflowNodeType) {
     "logic.parallel",
     "logic.merge",
     "logic.wait",
+    "human.approval",
+    "human.user_input",
+    "human.review",
   ]).has(type);
 }
 
@@ -779,7 +785,7 @@ function nodeStatusLabel(status: WorkflowNodeExecution["status"]) {
 function WorkflowCanvasNodeView({ data, selected }: NodeProps<WorkflowCanvasNode>) {
   const { t } = useLingui();
   const workflowNode = data.workflowNode;
-  const definition = WORKFLOW_NODE_REGISTRY[workflowNode.type];
+  const definition = getWorkflowNodeDefinition(workflowNode.type);
   const Icon = definition?.icon ?? CircleHelp;
   const ports = workflowNodePorts(workflowNode);
   const title = workflowNode.name || getWorkflowNodeLabel(workflowNode.type);

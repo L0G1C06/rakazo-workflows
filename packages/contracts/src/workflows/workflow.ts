@@ -34,7 +34,7 @@ export const LEGACY_WORKFLOW_COMMAND_NODE_TYPES = [
   "executor.docker_build",
   "executor.test_runner",
 ] as const;
-export const WorkflowNodeTypeSchema = z.enum([
+const WorkflowNodeTypeSchema = z.enum([
   ...WORKFLOW_NODE_TYPES,
   ...LEGACY_WORKFLOW_COMMAND_NODE_TYPES,
 ]);
@@ -135,20 +135,64 @@ const MergeConfigSchema = z
 const WaitConfigSchema = z
   .object({ durationSeconds: z.number().int().min(1).max(86_400).default(60) })
   .strict();
+const HumanTimeoutConfigSchema = z.object({
+  timeoutSeconds: z.number().int().min(1).max(2_592_000).optional(),
+});
 const ApprovalConfigSchema = z
   .object({
+    title: z.string().max(200).default("Approval required"),
     message: z.string().max(2000).default(""),
+    instructions: z.string().max(4000).default(""),
+    context: z.string().max(16_000).default(""),
+    criteria: z.string().max(4000).default(""),
     requiredApprovals: z.number().int().min(1).max(20).default(1),
+    approverPolicy: z.enum(["space_members", "space_owners"]).default("space_members"),
+    onReject: z.enum(["continue", "fail"]).default("continue"),
+    ...HumanTimeoutConfigSchema.shape,
+  })
+  .strict();
+const UserInputFieldSchema = z
+  .object({
+    id: z.string().min(1).max(100),
+    label: z.string().trim().min(1).max(200),
+    type: z.enum([
+      "short_text",
+      "long_text",
+      "number",
+      "single_select",
+      "multi_select",
+      "confirmation",
+      "date",
+      "structured",
+    ]),
+    description: z.string().max(2000).default(""),
+    required: z.boolean().default(true),
+    defaultValue: z.json().optional(),
+    options: z.array(z.string().max(200)).max(100).default([]),
+    min: z.number().optional(),
+    max: z.number().optional(),
   })
   .strict();
 const UserInputConfigSchema = z
   .object({
-    prompt: z.string().max(2000).default(""),
-    variableName: z.string().max(100).default("input"),
-    required: z.boolean().default(true),
+    title: z.string().max(200).default("Information needed"),
+    description: z.string().max(2000).default(""),
+    instructions: z.string().max(4000).default(""),
+    fields: z.array(UserInputFieldSchema).max(50).default([]),
+    prompt: z.string().max(2000).optional(),
+    variableName: z.string().max(100).optional(),
+    required: z.boolean().optional(),
+    ...HumanTimeoutConfigSchema.shape,
   })
   .strict();
-const ReviewConfigSchema = z.object({ instructions: z.string().max(4000).default("") }).strict();
+const ReviewConfigSchema = z
+  .object({
+    title: z.string().max(200).default("Review required"),
+    instructions: z.string().max(4000).default(""),
+    context: z.string().max(16_000).default(""),
+    ...HumanTimeoutConfigSchema.shape,
+  })
+  .strict();
 
 const WorkflowNodeConfigSchemas = {
   "trigger.manual": ManualTriggerConfigSchema,
@@ -173,7 +217,7 @@ const WorkflowNodeConfigSchemas = {
   "human.review": ReviewConfigSchema,
 } as const;
 
-export const AgentExecutionStatusSchema = z.enum([
+const AgentExecutionStatusSchema = z.enum([
   "QUEUED",
   "RUNNING",
   "WAITING_INPUT",
@@ -182,7 +226,6 @@ export const AgentExecutionStatusSchema = z.enum([
   "CANCELLED",
   "TIMED_OUT",
 ]);
-export type AgentExecutionStatus = z.infer<typeof AgentExecutionStatusSchema>;
 
 export const AgentTaskReferenceSchema = z.object({
   spaceId: Id,
@@ -207,12 +250,11 @@ export const AgentExecutionInputSchema = z.object({
 });
 export type AgentExecutionInput = z.infer<typeof AgentExecutionInputSchema>;
 
-export const AgentExecutionErrorSchema = z.object({
+const AgentExecutionErrorSchema = z.object({
   code: z.string().min(1).max(100),
   message: z.string().max(2_000),
   retryable: z.boolean(),
 });
-export type AgentExecutionError = z.infer<typeof AgentExecutionErrorSchema>;
 
 const AgentResponseTextSchema = z.preprocess(
   (value) =>
@@ -403,6 +445,7 @@ export function workflowNodePorts(node: WorkflowNode): {
         outputs: [
           { id: "approved", label: "Approved" },
           { id: "changes", label: "Changes requested" },
+          { id: "rejected", label: "Rejected" },
         ],
       };
     default:
@@ -438,6 +481,7 @@ const WorkflowStatusSchema = z.enum(["DRAFT", "PUBLISHED"]);
 const WorkflowRunStatusSchema = z.enum([
   "QUEUED",
   "RUNNING",
+  "WAITING_HUMAN",
   "WAITING_APPROVAL",
   "COMPLETED",
   "FAILED",
@@ -497,6 +541,7 @@ export const WorkflowSchema = z.object({
   description: z.string().max(2000),
   status: WorkflowStatusSchema,
   latestVersion: z.number().int().nonnegative(),
+  waitingRunCount: z.number().int().nonnegative().optional(),
   definition: WorkflowDefinitionSchema,
   layout: WorkflowLayoutSchema,
   createdAt: IsoDate,
@@ -536,8 +581,47 @@ export const WorkflowRunSchema = z.object({
 });
 export type WorkflowRun = z.infer<typeof WorkflowRunSchema>;
 
+export const WorkflowHumanInteractionSchema = z.object({
+  id: Id,
+  workflowRunId: Id,
+  nodeId: Id,
+  iteration: z.number().int().positive(),
+  type: z.enum(["approval", "review", "user_input"]),
+  status: z.enum([
+    "PENDING",
+    "AWAITING_RESPONSE",
+    "APPROVED",
+    "REJECTED",
+    "RESPONDED",
+    "CANCELLED",
+    "EXPIRED",
+  ]),
+  title: z.string().max(200),
+  description: z.string().max(2000),
+  instructions: z.string().max(4000),
+  criteria: z.string().max(4000),
+  context: z.record(z.string(), z.json()),
+  fields: z.array(UserInputFieldSchema),
+  requiredApprovals: z.number().int().positive(),
+  approverPolicy: z.enum(["space_members", "space_owners"]),
+  responses: z.array(
+    z.object({
+      userName: z.string().max(120),
+      decision: z.enum(["approve", "reject", "accept", "changes", "request_changes"]).nullable(),
+      comment: z.string().max(4000),
+      values: z.record(z.string(), z.json()),
+      createdAt: IsoDate,
+    }),
+  ),
+  expiresAt: IsoDate.nullable(),
+  createdAt: IsoDate,
+  completedAt: IsoDate.nullable(),
+});
+export type WorkflowHumanInteraction = z.infer<typeof WorkflowHumanInteractionSchema>;
+
 export const WorkflowRunDetailsSchema = WorkflowRunSchema.extend({
   nodes: z.array(WorkflowNodeExecutionSchema),
   events: z.array(WorkflowRunEventSchema),
+  interactions: z.array(WorkflowHumanInteractionSchema),
 });
 export type WorkflowRunDetails = z.infer<typeof WorkflowRunDetailsSchema>;

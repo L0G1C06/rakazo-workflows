@@ -1,4 +1,5 @@
 import { Trans, useLingui } from "@lingui/react/macro";
+import { followStream } from "@rakazo/core";
 import {
   Button,
   Dialog,
@@ -18,15 +19,16 @@ import {
   Spinner,
   toast,
 } from "@rakazo/ui-web";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Workflow as WorkflowIcon } from "lucide-react";
 import type { FormEvent } from "react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Notice } from "../../components/Notice";
 import { SettingsGroup, SettingsListRow } from "../../components/settings/SettingsRows";
 import { formatRelativeTime } from "../../lib/locale/relative-time";
 import { useSave, useSpaceQueries } from "../../lib/query/query";
+import { spaceChanged } from "../../lib/query/space-changes";
 import { errorText } from "../../lib/query/user-error";
 
 export function WorkflowsPage() {
@@ -37,8 +39,19 @@ function WorkflowList() {
   const { t } = useLingui();
   const navigate = useNavigate();
   const queries = useSpaceQueries();
+  const queryClient = useQueryClient();
   const listOptions = queries.workflows.list.queryOptions();
   const listing = useQuery({ ...listOptions, refetchOnMount: "always" });
+  useEffect(
+    () =>
+      followStream(
+        (signal) => queries.notifications.subscribe.call(undefined, { signal }),
+        (frame) => {
+          if (frame.type === "workflows") void spaceChanged("workflows", queryClient);
+        },
+      ),
+    [queries, queryClient],
+  );
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const nameId = useId();
@@ -129,6 +142,11 @@ function WorkflowList() {
                         <Trans>Draft</Trans>
                       )}
                     </span>
+                    {workflow.waitingRunCount ? (
+                      <span className="shrink-0 rounded-full bg-warning/10 px-2 py-0.5 text-caption text-warning">
+                        <Trans>{workflow.waitingRunCount} waiting for response</Trans>
+                      </span>
+                    ) : null}
                   </SettingsListRow>
                   <div className="px-3 pb-3 text-body-sm text-muted-foreground">
                     <Trans>Updated {formatRelativeTime(workflow.updatedAt)}</Trans>

@@ -31,15 +31,17 @@ const definition = WorkflowDefinitionSchema.parse({
 });
 
 describe("validateWorkflowDefinition", () => {
-  it("accepts typed nodes from every library category in a saved draft", () => {
+  it("accepts publishable node types from every library category in a saved draft", () => {
     const allTypes = WorkflowDefinitionSchema.parse({
       schemaVersion: 1,
-      nodes: WORKFLOW_NODE_TYPES.map((type, index) => ({ id: `node-${index}`, type, config: {} })),
+      nodes: WORKFLOW_NODE_TYPES.filter(
+        (type) => !["trigger.webhook", "trigger.schedule", "trigger.git_event"].includes(type),
+      ).map((type, index) => ({ id: `node-${index}`, type, config: {} })),
       edges: [],
     });
 
     expect(validateWorkflowDefinition(allTypes)).toEqual([]);
-    expect(validateWorkflowDefinition(allTypes, true)).toContain(
+    expect(validateWorkflowDefinition(allTypes, true)).not.toContain(
       "Workflow contains nodes without execution support",
     );
   });
@@ -76,6 +78,27 @@ describe("validateWorkflowDefinition", () => {
         { id: "parallel", type: "logic.parallel", config: { branches: 2 } },
         { id: "merge", type: "logic.merge", config: { mode: "wait_all" } },
         { id: "wait", type: "logic.wait", config: { durationSeconds: 1 } },
+        {
+          id: "approval",
+          type: "human.approval",
+          config: { message: "Approve release" },
+        },
+        {
+          id: "input",
+          type: "human.user_input",
+          config: {
+            description: "Select a region",
+            fields: [
+              {
+                id: "region",
+                label: "Region",
+                type: "single_select",
+                options: ["east", "west"],
+              },
+            ],
+          },
+        },
+        { id: "review", type: "human.review", config: { instructions: "Review changes" } },
       ],
       edges: [],
     });
@@ -105,7 +128,11 @@ describe("validateWorkflowDefinition", () => {
       schemaVersion: 1,
       nodes: [
         { id: "manual", type: "trigger.manual", config: {} },
-        { id: "review", type: "human.review", config: { instructions: "Review" } },
+        {
+          id: "schedule",
+          type: "trigger.schedule",
+          config: { cron: "0 0 * * *", timezone: "UTC" },
+        },
       ],
       edges: [],
     });

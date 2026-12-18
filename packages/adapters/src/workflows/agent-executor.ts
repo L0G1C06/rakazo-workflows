@@ -20,7 +20,7 @@ function valueContext(context: WorkflowNodeExecutorContext) {
 }
 
 function outputRecord(value: AgentExecutionOutput) {
-  return AgentExecutionOutputSchema.parse(value) as unknown as Record<string, unknown>;
+  return { ...AgentExecutionOutputSchema.parse(value) };
 }
 
 export function createRakazoAgentExecutors(gateway: AgentGateway): WorkflowExecutorOverrides {

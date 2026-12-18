@@ -3,6 +3,7 @@ import "@xyflow/react/style.css";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type {
   Workflow,
+  WorkflowHumanInteraction,
   WorkflowNode,
   WorkflowNodeExecution,
   WorkflowNodeLibraryType,
@@ -225,6 +226,20 @@ function WorkflowStudio({ workflowId }: { workflowId: string }) {
     stale: [runsOptions.queryKey, selectedRunOptions.queryKey],
     failed: t`Could not cancel workflow execution.`,
     onSaved: () => toast.success(t`Cancellation requested`),
+  });
+  const answerInteraction = useSave({
+    save: (
+      input: {
+        interactionId: string;
+        decision?: "approve" | "reject" | "accept" | "changes" | "request_changes";
+        comment: string;
+        values: WorkflowHumanInteraction["responses"][number]["values"];
+      },
+      rpc,
+    ) => rpc.workflows.answerInteraction(input),
+    stale: [runsOptions.queryKey, selectedRunOptions.queryKey],
+    failed: t`Could not send your response.`,
+    onSaved: () => toast.success(t`Response sent`),
   });
 
   function executeWorkflow() {
@@ -651,8 +666,10 @@ function WorkflowStudio({ workflowId }: { workflowId: string }) {
               selectedRunPending={selectedRun.isPending}
               selectedRunError={selectedRun.error}
               cancelPending={cancelRun.pending}
+              answerPending={answerInteraction.pending}
               onSelectRun={setSelectedRunId}
               onCancelRun={() => selectedRunId && cancelRun.run(selectedRunId)}
+              onAnswerInteraction={(input) => answerInteraction.run(input)}
             />
           ) : null}
         </div>
