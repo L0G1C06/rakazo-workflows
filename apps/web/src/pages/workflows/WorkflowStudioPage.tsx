@@ -791,7 +791,7 @@ function WorkflowStudio({ workflowId }: { workflowId: string }) {
         open={deleteOpen}
         onCancel={() => setDeleteOpen(false)}
         title={t`Delete ${workflow.name}?`}
-        description={t`This workflow and its saved definition will be removed.`}
+        description={t`Deleting this workflow also permanently deletes its execution history. Cancel active executions before deleting it.`}
         confirmLabel={t`Delete`}
         busy={remove.pending}
         onConfirm={() => remove.run(workflowId)}

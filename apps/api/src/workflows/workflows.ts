@@ -121,8 +121,11 @@ export function workflowsRoutes(ctx: RouterContext) {
       remove: authed.workflows.remove.handler(async ({ context, input }) => {
         const result = await removeWorkflow(deps.prisma, context.actor.spaceId, input.workflowId);
         if (result === "missing") throw new ClientError("NOT_FOUND", "Workflow not found.");
-        if (result === "has-runs")
-          throw new ClientError("CONFLICT", "A workflow with execution history cannot be deleted.");
+        if (result === "has-active-runs")
+          throw new ClientError(
+            "CONFLICT",
+            "Cancel active executions before deleting this workflow.",
+          );
         return { ok: true as const };
       }),
       startRun: authed.workflows.startRun.handler(async ({ context, input }) => {

@@ -333,11 +333,16 @@ export async function removeWorkflow(prisma: PrismaClient, spaceId: string, id: 
       SELECT id FROM workflows WHERE id = ${id} AND "spaceId" = ${spaceId} FOR UPDATE
     `;
     if (!rows[0]) return "missing" as const;
-    const run = await tx.workflowRun.findFirst({
-      where: { workflowId: id, spaceId },
+    const activeRun = await tx.workflowRun.findFirst({
+      where: {
+        workflowId: id,
+        spaceId,
+        status: { notIn: ["COMPLETED", "FAILED", "CANCELLED"] },
+      },
       select: { id: true },
     });
-    if (run) return "has-runs" as const;
+    if (activeRun) return "has-active-runs" as const;
+    await tx.workflowRun.deleteMany({ where: { workflowId: id, spaceId } });
     await tx.workflow.delete({ where: { id } });
     return "removed" as const;
   });
